@@ -30,7 +30,7 @@ export function Menu({ items, trigger, align = 'right' }: { items: MenuItem[]; t
     </div>
   ));
   const list = (xs: MenuItem[]) => (
-    <div className={`absolute top-full z-50 mt-1 max-h-[70vh] min-w-52 overflow-y-auto rounded-lg border border-line bg-panel py-1 shadow-lg ${align === 'right' ? 'right-0' : 'left-0'}`}>
+    <div className={`absolute top-full z-50 mt-1 max-h-[70vh] min-w-52 overflow-y-auto pop rounded-xl py-1 ${align === 'right' ? 'right-0' : 'left-0'}`}>
       {rows(xs, 0)}
     </div>
   );

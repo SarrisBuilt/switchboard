@@ -13,7 +13,9 @@ export const HI = 'hey|hi|hello|yo|ok|okay|alright|all right|so|and|now';
 export const plain = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}' ]+/gu, ' ').replace(/ +/g, ' ').trim();
 
 let names = DEFAULT_NAMES;
-let OPEN: RegExp, NEXT: RegExp, SAID: RegExp;
+/** A message's opening call: greetings, then a name. */
+export let OPEN: RegExp;
+let NEXT: RegExp, SAID: RegExp, WORDS: string;
 /** What the bosses are called, and the other spellings their names are heard as (config.ts claudeHeard, geminiHeard). */
 export function setNames(claude: string, gemini: string, heard: Partial<Record<Boss, string>> = {}) {
   names = { claude, gemini };
@@ -34,8 +36,10 @@ export function setNames(claude: string, gemini: string, heard: Partial<Record<B
   // a pause or by "you" / "please" ("... and Gemini, you check the calendar"). "Tell me what Gemini said" is not one.
   NEXT = new RegExp(String.raw`(?:[.!?;,]\s*(?:(?:and|then|also)\s+)*|\s+(?:(?:and|then|also)\s+)+)(?:(?:${HI})\W+){0,2}${NAME}(?=\s*[,.:;!]|\s+(?:you|please|can you|could you|will you|would you)\b)`, 'giu');
   // Longest first, whoever's it is: "ada bot stop" is "stop", not "bot stop".
-  const said = [...words('claude'), ...words('gemini')].map((x) => plain(x.w)).sort((a, b) => b.length - a.length);
-  SAID = new RegExp(`^((${HI}) ){0,2}(${said.map(esc).join('|')}) `, 'u');
+  // Also without its accents, as a passcode is compared (spoken.ts).
+  const said = [...new Set([...words('claude'), ...words('gemini')].flatMap((x) => [plain(x.w), plain(x.w.normalize('NFKD').replace(/\p{M}/gu, ''))]))].filter(Boolean).sort((a, b) => b.length - a.length);
+  WORDS = said.map(esc).join('|');
+  SAID = new RegExp(`^((${HI}) ){0,2}(${WORDS}) `, 'u');
 }
 setNames(DEFAULT_NAMES.claude, DEFAULT_NAMES.gemini);
 
@@ -43,6 +47,8 @@ setNames(DEFAULT_NAMES.claude, DEFAULT_NAMES.gemini);
 export const nameOf = (b: Boss): string => names[b];
 /** The name with who is behind it, when the name does not say so itself: "Ada (Claude)", or just "Claude". */
 export const fullNameOf = (b: Boss): string => (names[b].toLowerCase() === b ? names[b] : `${names[b]} (${DEFAULT_NAMES[b]})`);
+/** Every spelling of either name as an alternation for a pattern over plain words. */
+export const nameWords = (): string => WORDS;
 /** Spoken words made plain, with a boss's name taken off the front. */
 export const withoutCall = (text: string): string => plain(text).replace(SAID, '');
 
@@ -83,7 +89,7 @@ export function parts(text: string): { boss: Boss | null; text: string }[] {
 /**
  * Where a spoken message goes when it is not the chat spoken to: the chat of the named boss last
  * talked to on this page (`last`), or 'new' to start one. Null = it stays where it was said.
- * The same on the locked phone, where `last` is a chat started locked (voice.ts).
+ * The same on the locked phone.
  */
 export const elsewhere = (want: Boss | null, here: Boss, last: string | null): string | null =>
   !want || want === here ? null : last ?? 'new';

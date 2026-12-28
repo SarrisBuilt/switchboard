@@ -2,10 +2,11 @@
 // edits (each edit returns an undo token). Components read it through useStore().
 import { useSyncExternalStore } from 'react';
 import type { Fleet } from './tape';
+import type { BossFilter } from './boss-filter';
 import { applyEvent, openTarget, stillCurrent } from './drawer';
 import { DEFAULT_NAMES, fullNameOf, nameOf, setNames } from './called';
 import { updateBuildFor } from './reload';
-import { createLockGuard, nextLockState, reconcileServerLock } from './lock-guard';
+import { createLockGuard, nextLockState, phoneLockFrom, reconcileServerLock } from './lock-guard';
 import type { DeliveryIssue, HealthSnapshot } from './health-view';
 
 export type Item = {
@@ -147,12 +148,13 @@ type State = {
   // What the words in the search box matched inside conversations (null = not asked or not back yet).
   hits: { q: string; sessions: Found[]; indexing: number; failed?: boolean } | null;
   sidebarTab: SidebarTab;
+  bossFilter: BossFilter; // whose chats the sidebar shows, in every view and in search
   collapsed: Record<string, boolean>;
   showArchived: boolean;
   showOlder: Record<string, boolean>;
   // What a new session can be started with background on (null = this instance offers none).
   contexts: { label: string; items: { id: string; name: string }[] } | null;
-  newDraft: { name: string; groupId: string | null; contextId: string | null; model: string; effort: string; mode: string; gmodel: string; geffort: string; setupId: string | null }; // gmodel, geffort: the pick for a chat Gemini runs
+  newDraft: { name: string; groupId: string | null; contextId: string | null; model: string; effort: string; mode: string; gmodel: string; geffort: string; setupId: string | null }; // gmodel ('auto' too), geffort: the pick for a chat Gemini runs
   // Background attached by a link (#/new?context=<id>) instead of the picker; linking = still being looked up.
   linked: { id: string; name: string } | null;
   linking: boolean;
@@ -161,9 +163,13 @@ type State = {
   // Messages not yet seen in the transcript, per session. Kept apart from the open
   // conversation so switching sessions or reloading never loses one (or its id).
   outbox: Record<string, Pending[]>;
-  // Inside the phone app: the phone is locked (true until the app says otherwise). Then only
-  // chats started while locked can be open, and they start in the locked mode (only the tools set up for it).
+  // Inside the phone app: the phone is locked (true until the app says otherwise). Every chat can still be read and
+  // talked to, but the server answers with the locked limits (only the tools set up for it).
+  // False too while the spoken passcode has it open: then voiceUntil says until when.
   phoneLocked: boolean;
+  voiceUntil: number | null;
+  voicePasscodeConfigured: boolean;
+  passcodePrompt: PasscodePrompt | null; // a chat asked for the passcode, to go on with what they asked of it
   lockGen: number; // how many times the phone has locked or unlocked: what was asked for in an earlier one is not shown
   workerPolicy: WorkerPolicyInfo | null; // null = not told yet, or the phone is locked
   // The master switch: who runs every chat made from now on. The whole screen takes that boss's look.
@@ -183,14 +189,16 @@ let state: State = {
   connected: false, everConnected: false, loaded: false, sessions: {}, groups: [], rate: null, health: null, fleet: undefined,
   current: null, conv: null, drawerId: null, drawerConv: null, toasts: [], query: '', hits: null,
   sidebarTab: ['active', 'recent'].includes(saved.sidebarTab) ? saved.sidebarTab : 'all',
+  bossFilter: ['gemini', 'claude'].includes(saved.bossFilter) ? saved.bossFilter : 'all',
   collapsed: saved.collapsed ?? {}, showArchived: false, showOlder: {},
   // The last launch choices stick on this device.
   contexts: null,
   // Auto (per message) is the default from the release that brought it; a choice made after that sticks.
-  newDraft: { name: '', groupId: null, contextId: null, model: saved.autoSeen ? saved.launch?.model ?? 'auto' : 'auto', effort: saved.launch?.effort ?? '', mode: saved.launch?.mode ?? 'bypassPermissions', gmodel: GEMINI_SHORT[saved.launch?.gmodel] ?? saved.launch?.gmodel ?? 'gemini-4-neon', geffort: saved.launch?.geffort ?? 'high', setupId: null },
+  newDraft: { name: '', groupId: null, contextId: null, model: saved.autoSeen ? saved.launch?.model ?? 'auto' : 'auto', effort: saved.launch?.effort ?? '', mode: saved.launch?.mode ?? 'bypassPermissions', gmodel: saved.geminiAutoSeen ? saved.launch?.gmodel ?? 'auto' : 'auto', geffort: saved.launch?.geffort ?? 'high', setupId: null },
   linked: null, linking: false,
   drafts: {}, outbox: {}, newId: crypto.randomUUID(),
   phoneLocked: !!(window as unknown as { SwitchboardPhone?: unknown }).SwitchboardPhone,
+  voiceUntil: null, voicePasscodeConfigured: false, passcodePrompt: null,
   lockGen: 0, workerPolicy: null,
   boss: 'claude', names: DEFAULT_NAMES, setups: [], gemini: GEMINI_FALLBACK, updateBuild: null,
 };
@@ -200,14 +208,20 @@ function set(patch: Partial<State> | ((s: State) => Partial<State>)) {
   for (const l of listeners) l();
 }
 export const get = () => state;
+/** The phone is locked, and they are told so: a change is not even asked for. The server refuses it too (http.ts). */
+const lockedOut = (what = 'change that') => { if (state.phoneLocked) toast(`Unlock your phone to ${what}.`); return state.phoneLocked; };
+/** The pages a locked phone may not open, and what opening one is called. */
+const SHUT_PAGES = { fleet: 'open the fleet' };
+type ShutPage = keyof typeof SHUT_PAGES;
+const isShutPage = (c: string | null): c is ShutPage => !!c && Object.hasOwn(SHUT_PAGES, c);
 /** Is this what `current` holds a session, and not a page of the app's own? */
-export const isSession = (c: string | null): c is string => !!c && c !== 'new' && c !== 'fleet';
+export const isSession = (c: string | null): c is string => !!c && c !== 'new' && !isShutPage(c);
 export function useStore<T>(sel: (s: State) => T): T {
   return useSyncExternalStore((l) => { listeners.add(l); return () => listeners.delete(l); }, () => sel(state));
 }
 function persistUi() {
   const { model, effort, mode, gmodel, geffort } = state.newDraft;
-  try { localStorage.setItem('sb.ui', JSON.stringify({ sidebarTab: state.sidebarTab, collapsed: state.collapsed, launch: { model, effort, mode, gmodel, geffort }, autoSeen: true })); } catch { /* private mode */ }
+  try { localStorage.setItem('sb.ui', JSON.stringify({ sidebarTab: state.sidebarTab, bossFilter: state.bossFilter, collapsed: state.collapsed, launch: { model, effort, mode, gmodel, geffort }, autoSeen: true, geminiAutoSeen: true })); } catch { /* private mode */ }
 }
 
 // ---------- toasts ----------
@@ -225,29 +239,76 @@ let ws: WebSocket | null = null;
 let rid = 0;
 const waiting = new Map<number, (m: any) => void>();
 let backoff = 500;
+let reconnectTimer = 0;
 
+/** This line is gone (closed, or it stopped answering): what waited on it is told, and a new one is on its way. Once per socket: one that was replaced has no say any more. */
+function dropped(sock: WebSocket) {
+  if (ws !== sock) return;
+  ws = null;
+  set({ connected: false });
+  if (phone && deviceLocked) applyPhoneLock(true, false); // the server ends what the passcode opened when this page comes back (connect)
+  for (const cb of waiting.values()) cb({ ok: false, error: 'Connection lost', lost: true });
+  waiting.clear();
+  reconnectTimer = window.setTimeout(connect, backoff);
+  backoff = Math.min(backoff * 2, 8000);
+}
+
+/** One line at a time: nothing happens while there is one, open or on its way. */
 export function connect() {
+  clearTimeout(reconnectTimer);
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
   // The phone app's page always connects as locked, and says otherwise once the line is up: should the phone lock while
-  // it connects, the server's first word (hello) has already left out what a locked phone may not show.
+  // it connects, the server's first word (hello) has already left out what a locked phone may not have.
   const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws${phone ? '?locked=1' : ''}`;
-  ws = new WebSocket(url);
-  ws.onopen = () => {
+  const sock = ws = new WebSocket(url);
+  sock.onopen = () => {
+    if (ws !== sock) return;
     backoff = 500; set({ connected: true, everConnected: true });
-    if (phone) void request({ t: 'lock', on: state.phoneLocked }); // before anything opens: until this the server takes the phone for locked
+    if (phone) tellLock(); // before anything opens: until this the server takes the phone for locked
     if (isSession(state.current)) subscribe(state.current, state.conv?.focus);
     // The drawer comes back after the chat, once the list says its worker is still there (restoreDrawer).
   };
-  ws.onclose = (ev) => {
+  sock.onclose = (ev) => {
+    if (ws !== sock) return; // replaced: whatever ended it, the line in use has its own say
     // The server ends a signed-in socket when its session ends: back to the sign-in page.
     if (ev.code === 4401) { location.href = '/auth/'; return; }
-    set({ connected: false });
-    for (const cb of waiting.values()) cb({ ok: false, error: 'Connection lost', lost: true });
-    waiting.clear();
-    setTimeout(connect, backoff);
-    backoff = Math.min(backoff * 2, 8000);
+    dropped(sock);
   };
-  ws.onmessage = (ev) => onMessage(JSON.parse(ev.data));
+  sock.onmessage = (ev) => { if (ws === sock) onMessage(JSON.parse(ev.data)); };
 }
+
+// A phone that slept can come back to a line that is dead but still says it is open, or to a long wait for the next try.
+const AWAY_MS = 5000, PING_MS = 3000;
+let hiddenAt = 0;
+let probing: WebSocket | null = null;
+/** Back on screen or back online: a lost line is opened again at once, and one that may have died unseen (`doubt`) has to answer. */
+function checkSocket(doubt: boolean) {
+  if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+    backoff = 500;
+    if (ws) dropped(ws);
+    connect();
+    return;
+  }
+  const sock = ws;
+  if (!doubt || sock.readyState !== WebSocket.OPEN || probing === sock) return;
+  probing = sock;
+  const done = () => { clearTimeout(timer); if (probing === sock) probing = null; };
+  const timer = window.setTimeout(() => {
+    done();
+    if (ws !== sock) return;
+    backoff = 500;
+    sock.close();
+    dropped(sock); // not left to its close event: on a dead line that can take many seconds
+  }, PING_MS);
+  void request({ t: 'ping' }).then(done); // also answered when the line drops
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
+  const away = hiddenAt > 0 && Date.now() - hiddenAt >= AWAY_MS;
+  hiddenAt = 0;
+  checkSocket(away);
+});
+window.addEventListener('online', () => checkSocket(true));
 
 function request(m: object): Promise<any> {
   return new Promise((resolve) => {
@@ -274,33 +335,35 @@ export const phoneSaid = new Set<(m: any) => void>();
 export const toPhone = (m: object) => phone?.postMessage(JSON.stringify(m));
 /** Running inside the phone app. */
 export const inPhoneApp = !!phone;
-/** Chats this page started while the phone was locked, before the server's list shows them. */
-const lockedIds = new Set<string>();
-/** Where they were when the phone locked, or the address asked for while the page still took it for locked: opened again
- *  once the app says it is unlocked, unless they started a chat while it was locked. */
-let lockedAway: string | null = null;
-/** A chat started on the locked phone. */
-export const isLockedSession = (id: string | null): boolean => !!id && (lockedIds.has(id) || state.sessions[id]?.baseMode === 'locked');
-/** What may be open while the phone is locked: New, and chats started locked. */
-const openWhileLocked = (id: string | null) => id === 'new' || isLockedSession(id);
-/** Shared lock transition for both the native phone bridge and server-pushed lock updates to sibling pages of the same sign-in. */
-function applyPhoneLock(locked: boolean, notifyServer: boolean) {
+/** The background a #/new?context=<id> address attaches. */
+const linkIn = (hash: string) => hash.match(/^#\/new\?context=(\w[\w.:-]{0,63})$/)?.[1];
+/** The Fleet, asked for before anybody said how the phone stands (its page starts out as locked): opened once it turns out to be unlocked. */
+let pageWanted: ShutPage | null = null;
+/** Inside the app: the phone itself is locked, whatever the spoken passcode has open. */
+let deviceLocked = !!phone;
+/** How the phone stands, to the server. Counted until answered: what the server says of the lock before that is out of date (phoneLockFrom). */
+let lockAsks = 0;
+function tellLock() {
+  lockAsks++;
+  void request({ t: 'lock', on: deviceLocked }).then(() => { lockAsks--; }); // unlocked, the server answers with what it kept back ('lock', 'policy', 'sessions', 'health')
+}
+/** Shared lock transition for both the native phone bridge and server-pushed lock updates to sibling pages of the same sign-in. The open chat stays open. */
+function applyPhoneLock(locked: boolean, notifyServer: boolean, voiceUntil: number | null = null) {
   const next = nextLockState({ locked: state.phoneLocked, gen: state.lockGen }, locked);
-  set({ phoneLocked: next.locked, lockGen: next.gen, ...(locked ? { health: null, workerPolicy: null } : {}) });
-  if (locked) { rulesGuard.abortAll(); closeDrawer(); }
-  if (notifyServer) void request({ t: 'lock', on: state.phoneLocked }); // unlocked, the server answers with what it kept back ('lock', 'policy', 'sessions', 'health')
-  // Locking used to leave them on New for good: every open of the app after a lock showed a new chat.
-  if (state.phoneLocked && !openWhileLocked(state.current)) { lockedAway ??= location.hash || '#/'; select('new'); }
-  else if (!state.phoneLocked && lockedAway) {
-    const h = lockedAway; lockedAway = null;
-    if (state.current === 'new') { history.replaceState(null, '', h); routeFromHash(); }
-  }
+  set({ phoneLocked: next.locked, lockGen: next.gen, voiceUntil: locked ? null : voiceUntil, ...(locked ? { health: null, workerPolicy: null } : {}) });
+  if (locked) { rulesGuard.abortAll(); closeDrawer(); if (isShutPage(state.current)) routeFromHash(); }
+  if (notifyServer) tellLock();
+  // A link followed while the page still took the phone for locked (it starts that way) attaches its background now.
+  if (!locked && pageWanted) select(pageWanted);
+  pageWanted = null;
+  const link = linkIn(location.hash);
+  if (next.changed && !locked && link && !state.linked && !state.linking) void openLinked(link);
 }
 if (phone) setTimeout(() => toPhone({ op: 'lock?' }));  // the app answers with { op: 'lock', locked }
 if (phone) phone.onmessage = (e) => {
   let r: any;
   try { r = JSON.parse(e.data); } catch { return; }
-  if (r?.op === 'lock') { applyPhoneLock(r.locked !== false, true); return; }
+  if (r?.op === 'lock') { deviceLocked = r.locked !== false; applyPhoneLock(deviceLocked, true); return; }
   for (const f of phoneSaid) f(r);
   if (r?.op === 'items') void request({ t: 'inbox', phone: r.phone, listening: r.listening, items: r.items });
   else if (r?.op === 'result') void request({ t: 'inboxResult', op: r.id, err: r.err ?? null, data: r.data, unknown: r.unknown === true });
@@ -331,12 +394,10 @@ function onMessage(m: any) {
       const n = { claude: String(m.names?.claude || DEFAULT_NAMES.claude), gemini: String(m.names?.gemini || DEFAULT_NAMES.gemini) };
       setNames(n.claude, n.gemini, m.names?.heard);
       // A browser page that disconnected before a sibling locked learns the sign-in's authoritative lock state on reconnect.
-      if (!phone && typeof m.locked === 'boolean') applyPhoneLock(m.locked, false);
-      // An unlocked phone's hello lists only what a locked one may see (connect); the whole list is right behind it
-      // ('sessions'). Until then the page keeps the one it had.
-      const whole = !phone || state.phoneLocked;
-      set({ ...(whole ? { loaded: true, sessions: byId(m.sessions) } : {}), health: whole ? (m.health ?? null) : null, workerPolicy: state.phoneLocked ? null : (m.workerPolicy ?? null), groups: m.groups, rate: m.rate, via: m.via ?? 'local', publicOrigin: m.publicOrigin ?? '', pushKey: m.pushKey ?? '', compact: { ...NO_RULE, ...(m.compact ?? {}) }, router: !!m.router, boss: m.boss === 'gemini' ? 'gemini' : 'claude', names: n, setups: Array.isArray(m.setups) ? m.setups : [], gemini: Array.isArray(m.gemini) && m.gemini.length ? m.gemini : GEMINI_FALLBACK });
-      if (whole) restoreDrawer();
+      if (!phone && typeof m.locked === 'boolean') applyPhoneLock(m.locked, false, m.voiceUntil ?? null);
+      // The phone app's page connects as locked (connect): unlocked, its health, workers' limits and a list again are right behind this.
+      set({ loaded: true, voicePasscodeConfigured: m.voicePasscode === true, passcodePrompt: m.passcodePrompt ?? null, sessions: byId(m.sessions), health: state.phoneLocked ? null : (m.health ?? null), workerPolicy: state.phoneLocked ? null : (m.workerPolicy ?? null), groups: m.groups, rate: m.rate, via: m.via ?? 'local', publicOrigin: m.publicOrigin ?? '', pushKey: m.pushKey ?? '', compact: { ...NO_RULE, ...(m.compact ?? {}) }, router: !!m.router, boss: m.boss === 'gemini' ? 'gemini' : 'claude', names: n, setups: Array.isArray(m.setups) ? m.setups : [], gemini: Array.isArray(m.gemini) && m.gemini.length ? m.gemini : GEMINI_FALLBACK });
+      if (!phone) restoreDrawer(); // there it comes back with that list
       void syncAlerts();
       void loadFleet();
       phone?.postMessage(JSON.stringify({ op: 'hello' }));  // the app answers with the phone's whole list
@@ -344,8 +405,15 @@ function onMessage(m: any) {
       return;
     }
     case 'build': noteBuild(m.build); return;
-    case 'lock': if (reconcileServerLock(!!phone, { locked: state.phoneLocked, gen: state.lockGen }, m.on !== false).changed) applyPhoneLock(m.on !== false, false); return;
-    case 'sessions': if (!state.phoneLocked) { set({ loaded: true, sessions: byId(m.sessions) }); restoreDrawer(); } return; // ignore delayed unlock list if the phone locked again meanwhile
+    case 'lock': {
+      if (phone) { const to = phoneLockFrom(deviceLocked, lockAsks > 0, m); if (to && (to.locked !== state.phoneLocked || to.voiceUntil !== state.voiceUntil)) applyPhoneLock(to.locked, false, to.voiceUntil); return; }
+      if (reconcileServerLock(false, { locked: state.phoneLocked, gen: state.lockGen }, m.on !== false).changed) applyPhoneLock(m.on !== false, false, m.voiceUntil ?? null);
+      else set({ voiceUntil: m.voiceUntil ?? null });
+      return;
+    }
+    case 'passcodePrompt': set({ passcodePrompt: m.prompt ?? null }); return;
+    case 'voicePasscode': set({ voicePasscodeConfigured: m.configured === true }); return;
+    case 'sessions': set({ loaded: true, sessions: byId(m.sessions) }); restoreDrawer(); return;
     case 'session': {
       const before = state.sessions[m.id];
       set((s) => {
@@ -392,7 +460,8 @@ function onMessage(m: any) {
 // ---------- navigation ----------
 /** Open a session; with `focus`, at that message (also when the session is already open). */
 export function select(id: string | null, focus?: Focus) {
-  if (state.phoneLocked && !openWhileLocked(id)) id = 'new';
+  if (isShutPage(id) && lockedOut(SHUT_PAGES[id])) return;
+  pageWanted = null;
   if (id === state.current && !focus) return;
   const prev = state.current;
   if (id !== prev) closeDrawer(); // the drawer belongs to the chat it opened in
@@ -403,12 +472,17 @@ export function select(id: string | null, focus?: Focus) {
   if (isSession(id)) subscribe(id, focus);
 }
 
+/** /talk opened New, or that came to nothing (voice.ts talk). */
+
 export function routeFromHash() {
   const h = location.hash;
   const m = h.match(/^#\/s\/([0-9a-f-]{36})$/);
-  const link = h.match(/^#\/new\?context=(\w[\w.:-]{0,63})$/)?.[1];
+  const link = linkIn(h);
   let id = m ? m[1] : h === '#/new' || link ? 'new' : h === '#/fleet' ? 'fleet' : null;
-  if (state.phoneLocked && !openWhileLocked(id)) { lockedAway = h; id = 'new'; history.replaceState(null, '', '#/new'); }
+  // The Fleet is not for a locked phone: the open chat stays, or it is New.
+  const shut = isShutPage(id) && state.phoneLocked;
+  pageWanted = shut && state.current === null ? id as ShutPage : null;
+  if (shut) { id = isSession(state.current) ? state.current : 'new'; history.replaceState(null, '', isSession(id) ? `#/s/${id}` : '#/new'); }
   if (id !== state.current) {
     closeDrawer();
     set({ current: id, conv: null });
@@ -423,7 +497,7 @@ export function routeFromHash() {
  */
 export function openSession(id: string, focus?: Focus) {
   const t = openTarget(id, state.sessions);
-  if (!t.drawer) { select(id, focus); return; }
+  if (!t.drawer || state.phoneLocked) { select(id, focus); return; } // a locked phone has no drawer: the worker opens as a chat
   select(t.select);
   openDrawer(t.drawer, focus);
 }
@@ -432,7 +506,7 @@ export function openSession(id: string, focus?: Focus) {
 let peekSeq = 0;
 /** Show this worker in the drawer beside the open chat (another worker there is replaced). */
 export function openDrawer(id: string, focus?: Focus) {
-  if (state.phoneLocked) { toast('Unlock your phone to open a worker.'); return; }
+  if (lockedOut('open a worker')) return;
   if (state.drawerId === id && !focus) return;
   set({ drawerId: id, drawerConv: null });
   peek(id, focus);
@@ -541,6 +615,42 @@ export function markSeen(id: string) {
   seenTimers.set(id, window.setTimeout(() => { seenTimers.delete(id); request({ t: 'seen', id }); }, 400));
 }
 
+// ---------- the spoken passcode ----------
+export type PasscodePrompt = { id: string; sid: string; reason: string; expiresAt: number };
+/**
+ * Says the passcode to the server, which opens the locked phone's page for a while ('lock'). What was said is kept nowhere here.
+ * `promptId`: a chat asked for it, and what they had asked goes on there under `resumeUuid` (`resumed`; else `resumeError` may say why not).
+ * The id that comes back is another page's when that one said it first. `resumeUnknown`: it may have gone on, nobody can say yet.
+ */
+export async function voiceUnlock(phrase: string, promptId?: string, resumeUuid?: string): Promise<{ ok: boolean; error?: string; resumed?: boolean; resumeUnknown?: boolean; sid?: string; resumeUuid?: string; resumeError?: string }> {
+  const r = await request({ t: 'voiceUnlock', phrase, promptId, resumeUuid });
+  return r.ok ? { ok: true, resumed: r.resumed === true, resumeUnknown: r.resumeUnknown === true, sid: r.sid, resumeUuid: r.resumeUuid, resumeError: r.resumeError } : { ok: false, error: r.error };
+}
+/** They do not want what the passcode was asked for. */
+export async function cancelPasscodePrompt(promptId?: string): Promise<void> {
+  if (promptId === undefined || state.passcodePrompt?.id === promptId) set({ passcodePrompt: null });
+  await request({ t: 'passcodeCancel', promptId });
+}
+/** Ends that early. */
+export async function voiceLock(): Promise<boolean> {
+  const r = await request({ t: 'voiceLock' });
+  if (!r.ok) toast(r.error, { level: 'error' });
+  return r.ok as boolean;
+}
+/** Asks the app for Android's own unlock (fingerprint, face or PIN). It answers with 'unlockResult', and with 'lock' as at any unlock. */
+export const requestDeviceUnlock = (): void => { toPhone({ op: 'unlock' }); };
+phoneSaid.add((m) => { if (m?.op === 'unlockResult' && !m.ok) toast('Unlock cancelled.'); });
+
+export type VoicePasscode = { configured: boolean; ttlMin: number };
+export const loadVoicePasscode = (): Promise<VoicePasscode | null> => fetch('/api/voice-passcode').then((r) => (r.ok ? r.json() : null), () => null);
+async function putVoicePasscode(body: object, done: string): Promise<VoicePasscode | null> {
+  const j = await post('/api/voice-passcode', body);
+  if (j) toast(done);
+  return j;
+}
+export const saveVoicePasscode = (phrase: string, ttlMin: number) => putVoicePasscode({ phrase, ttlMin }, 'Voice passcode saved.');
+export const clearVoicePasscode = () => putVoicePasscode({ clear: true }, 'Voice passcode cleared.');
+
 // ---------- session actions ----------
 export function setDraft(id: string, d: Draft | null) {
   set((s) => { const drafts = { ...s.drafts }; if (d && (d.text || d.images.length || d.files.length)) drafts[id] = d; else delete drafts[id]; return { drafts }; });
@@ -560,6 +670,7 @@ const sidFor = (box: string) => (box === 'new' ? state.newId : box);
 
 /** Save one file for the box's next message. It shows in the box at once and can be sent once saved. */
 export async function attachFile(box: string, f: File) {
+  if (lockedOut('attach files')) return; // what answers a locked phone cannot open them
   const key = crypto.randomUUID();
   const patch = (fn: (xs: DraftFile[]) => DraftFile[]) => {
     const d = state.drafts[box] ?? { text: '', images: [], files: [] };
@@ -615,7 +726,8 @@ function reconcile(id: string, items: Item[]) {
 export type SendOutcome = 'ok' | 'failed' | 'unknown';
 
 /**
- * `as`: a new chat for this boss whatever the master switch says; only a spoken message that names one passes it (voice.ts).
+ * `as`: a new chat for this boss whatever the master switch says; only a message that names one passes it, spoken (voice.ts) or
+ * typed on New (the server reads a typed name for itself, http.ts 'new').
  * `bg`: send to this chat without opening it (an id no chat has yet starts one), for the half of a spoken message that
  * calls the other boss too. A chat started that way takes the New screen's model, level and mode, and none of the rest.
  */
@@ -623,8 +735,6 @@ export async function sendMessage(text: string, images: Draft['images'], files: 
   const cur = bg ?? state.current;
   if (!cur) return 'failed';
   const isNewBg = !!bg && !state.sessions[bg];
-  // The server holds this too (http.ts), for an unlocked chat this page has no row of.
-  if (state.phoneLocked && !openWhileLocked(cur) && !isNewBg) { toast('Unlock your phone to use this chat.'); return 'failed'; }
   // Sent now, it would start without the background the link is about to attach.
   if (cur === 'new' && state.linking) { toast('Still loading what this link attaches. Send again in a moment.'); return 'failed'; }
   askNotifications();
@@ -639,9 +749,11 @@ export async function sendMessage(text: string, images: Draft['images'], files: 
     if (!bg) { id = state.newId; set({ newId: crypto.randomUUID() }); }
     const d = bg ? { ...state.newDraft, name: '', groupId: null, contextId: null, setupId: null } : state.newDraft;
     const locked = state.phoneLocked;
-    if (locked) lockedIds.add(id);
     const g = (as ?? state.boss) === 'gemini'; // Gemini runs this one: its own model and level
-    pend.isNew = { name: d.name.trim() || undefined, groupId: d.groupId || undefined, contextId: (!locked && d.contextId) || undefined, model: (g ? d.gmodel : d.model) || undefined, effort: (g ? d.geffort : d.effort) || undefined, mode: locked ? 'locked' : d.mode || undefined, setupId: (!locked && d.setupId) || undefined, ...(as ? { boss: as } : {}) };
+    const setup = state.setups.find((x) => x.id === d.setupId && x.boss === (g ? 'gemini' : 'claude')); // the other boss's setup stays out of it
+    // Auto under Gemini goes out as Auto with no level, also where no judge is set up: a level beside it would hold the chat there (http.ts 'new').
+    const pick = !g ? { model: d.model, effort: d.effort } : { model: d.gmodel, effort: d.gmodel === 'auto' ? '' : d.geffort };
+    pend.isNew = { name: d.name.trim() || undefined, groupId: d.groupId || undefined, contextId: (!locked && d.contextId) || undefined, model: pick.model || undefined, effort: pick.effort || undefined, mode: d.mode || undefined, setupId: (!locked && setup?.id) || undefined, ...(as ? { boss: as } : {}) };
     if (!bg) set({ newDraft: { ...d, name: '', groupId: null, contextId: null, setupId: null }, linked: null });
     setOutbox(id, () => [pend]);
     if (!bg) select(id);
@@ -669,6 +781,12 @@ async function deliver(id: string, pend: Pending): Promise<SendOutcome> {
     else patchPending(id, pend.uuid, { state: outcome === 'ok' ? (cur.state === 'accepted' ? 'accepted' : 'sent') : outcome, error: r.error });
   }
   if (!r.ok) toast(r.error, { level: 'error' });
+  // A chat just made is never hidden by the list's own filter. The server says who runs it (http.ts 'new'); the switch as it is now
+  // does not, it may have moved since this was sent. Not known: the filter goes.
+  else if (pend.isNew && state.bossFilter !== 'all') {
+    const made = state.sessions[id];
+    if ((r.boss ?? (made ? made.provider === 'gemini' ? 'gemini' : 'claude' : pend.isNew.boss)) !== state.bossFilter) setBossFilter('all');
+  }
   return outcome;
 }
 
@@ -691,6 +809,7 @@ async function action(t: string, id: string, okText?: string) {
 export const interrupt = (id: string) => action('interrupt', id);
 export const stopProcess = (id: string) => action('stop', id, 'Stopped. Sending a message starts it again.');
 export async function takeOver(id: string, force = false): Promise<boolean> {
+  if (lockedOut()) return false;
   const r = await request({ t: 'takeover', id, force });
   if (r.ok) { toast('Taken over. It runs here now.'); return true; }
   // Something would be lost (background tasks): ask, then repeat with force.
@@ -699,13 +818,14 @@ export async function takeOver(id: string, force = false): Promise<boolean> {
   return false;
 }
 export async function takeOverAll() {
+  if (lockedOut()) return;
   const r = await request({ t: 'takeoverAll' });
   if (!r.ok) { toast(r.error, { level: 'error' }); return; }
   const skipped = (r.skipped as { title: string; why: string }[]).map((x) => `${x.title} (${x.why})`);
   toast(`Took over ${r.taken.length}.${skipped.length ? ` Left in the terminal: ${skipped.join('; ')}.` : ''}`);
 }
 export async function answer(id: string, requestId: string, response: { behavior: 'allow'; updatedInput: unknown } | { behavior: 'deny'; message: string }) {
-  if (state.phoneLocked) { toast('Unlock your phone to answer.'); return false; }
+  if (lockedOut('answer')) return false;
   const r = await request({ t: 'respond', id, requestId, response });
   if (!r.ok) toast(r.error, { level: 'error' });
   return r.ok as boolean;
@@ -713,21 +833,24 @@ export async function answer(id: string, requestId: string, response: { behavior
 // The System health panel's buttons.
 const RETRIED: Record<string, string> = { queued: 'Retrying now', running: 'Already retrying', missing: 'No longer waiting', stopped: 'The hub is restarting. Try again in a moment.' };
 export async function retryHealthEffect(kind: DeliveryIssue['kind'], key: string) {
+  if (lockedOut('manage system health')) return;
   const r = await request({ t: 'healthRetry', kind, key });
   if (r.ok) toast(RETRIED[r.status] ?? 'Retrying now'); else toast(r.error, { level: 'error' });
 }
 const CANCELLED: Record<string, string> = { cancelled: 'Retry cancelled', stopping: 'Retry already started; stop requested', missing: 'No longer waiting' };
 /** Calls off a worker's automatic retry, or asks for a stop when it has just gone out. */
 export async function cancelWorkerRetry(workerId: string) {
-  if (state.phoneLocked) { toast('Unlock your phone to manage system health.'); return; }
+  if (lockedOut('manage system health')) return;
   const r = await request({ t: 'healthCancelRetry', key: workerId });
   if (r.ok) toast(CANCELLED[r.status] ?? 'Retry cancelled'); else toast(r.error, { level: 'error' });
 }
 export async function dismissHealthCrash(id: string) {
+  if (lockedOut('manage system health')) return;
   const r = await request({ t: 'healthDismiss', id });
   if (!r.ok) toast(r.error, { level: 'error' });
 }
 export async function refreshHealthRules() {
+  if (lockedOut('manage system health')) return;
   const r = await request({ t: 'healthRefreshRules' });
   if (r.ok) toast(`Gemini rules refreshed. New ${nameOf('gemini')} chats start with them.`); else toast(r.error, { level: 'error' });
 }
@@ -739,35 +862,41 @@ export const loadRulesPreview = (): Promise<RulesPreview | null> => rulesGuard.r
 }, () => { throw new Error('The rules could not be loaded.'); }));
 // Model, effort, permission mode: saved for the session and applied at once if it is running here.
 export async function retryClaude(id: string) {
+  if (lockedOut()) return;
   const r = await request({ t: 'retryClaude', id });
   if (r.ok) toast('The next message will try Claude, with this conversation’s context.'); else toast(r.error, { level: 'error' });
 }
 // A pick by hand turns auto-pick off for that session.
 const pinned = (id: string) => (state.sessions[id]?.autoRoute ? '. Auto-pick is off for this chat.' : '');
 export async function setModel(id: string, model: string) {
+  if (lockedOut()) return;
   const off = pinned(id);
   const r = await request({ t: 'model', id, model: model || 'default' });
   if (r.ok) toast(`Model: ${model || 'default'}${off}`); else toast(r.error, { level: 'error' });
 }
 export async function setEffort(id: string, effort: string) {
+  if (lockedOut()) return;
   const off = pinned(id);
   const r = await request({ t: 'effort', id, effort: effort || 'default' });
   if (r.ok) toast(`Effort: ${effort || 'default'}${off}`); else toast(r.error, { level: 'error' });
 }
 export async function setAutoRoute(id: string, on: boolean) {
+  if (lockedOut()) return;
   const r = await request({ t: 'autoroute', id, on });
   if (r.ok) toast(on ? 'Auto-pick on: each message gets the model and effort it needs.' : 'Auto-pick off: this chat keeps its model and effort.'); else toast(r.error, { level: 'error' });
 }
 export async function setMode(id: string, mode: string) {
-  if (state.phoneLocked) { toast('Unlock your phone to change this.'); return; }
+  if (lockedOut()) return;
   const r = await request({ t: 'mode', id, mode });
   if (r.ok) toast(mode === 'plan' ? 'Plan mode: Claude plans first and asks you to approve.' : `Permissions: ${modeLabel(mode)}`); else toast(r.error, { level: 'error' });
 }
 export async function setAutoCompact(id: string, on: boolean) {
+  if (lockedOut()) return;
   const r = await request({ t: 'autocompact', id, on });
   if (r.ok) toast(on ? 'Auto-compact on for this session.' : 'Auto-compact off for this session.'); else toast(r.error, { level: 'error' });
 }
 export async function stopTask(id: string, taskId: string) {
+  if (lockedOut()) return;
   const r = await request({ t: 'stopTask', id, taskId });
   if (!r.ok) toast(r.error, { level: 'error' });
 }
@@ -777,6 +906,7 @@ export async function stopTask(id: string, taskId: string) {
  * where it parts from its parent.
  */
 export async function branch(id: string, at?: string) {
+  if (lockedOut('branch a chat')) return;
   const newId = crypto.randomUUID();
   const r = await request({ t: 'branch', id, newId, at });
   if (!r.ok) { toast(r.error, { level: 'error' }); return; }
@@ -802,7 +932,7 @@ function notify(id: string, what: string) {
 export function askNotifications() {
   try { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission(); } catch { /* not supported */ }
 }
-export const openInTerminal = (id: string) => action('terminal', id, 'Opened in a new Konsole tab.');
+export const openInTerminal = async (id: string) => !lockedOut('open a terminal') && action('terminal', id, 'Opened in a new Konsole tab.');
 
 // ---------- alerts with the app closed (Web Push), per device ----------
 // The choice lives on the device: only "on" re-registers after a new sign-in, so a failed
@@ -828,6 +958,7 @@ const syncAlerts = () => inTurn(async () => {
 });
 
 export const setAlerts = (on: boolean) => inTurn(async () => {
+  if (lockedOut()) return;
   const reg = await pushReg();
   if (!reg) return;
   if (!on) {
@@ -880,6 +1011,16 @@ async function quietPost(path: string, body: object, signal?: AbortSignal) {
   if (!res.ok) throw new Error(j.error ?? `HTTP ${res.status}`);
   return j;
 }
+/** One tap on a lettered option under a reply. The same `uuid` again is the same tap: the server never sends it twice. `final`: another tap can change nothing. */
+export async function answerOption(id: string, ref: string, letter: string, uuid: string): Promise<{ ok: boolean; text: string; final: boolean }> {
+  try {
+    const res = await fetch(`/api/sessions/${id}/answer`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ref, letter, uuid }) });
+    const j = await res.json().catch(() => ({}));
+    return { ok: res.ok && j.ok === true, text: j.text ?? j.error ?? `HTTP ${res.status}`, final: j.ok === true || j.alreadyAnswered === true || j.uncertain === true };
+  } catch {
+    return { ok: false, text: 'Switchboard did not answer. Tap the same option to try again; it is sent only once.', final: false };
+  }
+}
 /** Flip the master switch. Every device hears of it from the server. */
 export async function setBoss(boss: 'claude' | 'gemini') {
   const j = await post('/api/boss', { boss });
@@ -890,10 +1031,13 @@ export function applySetup(id: string | null) {
   const s = state.setups.find((x) => x.id === id);
   if (!s) { setNewDraft({ setupId: null }); return; }
   const mode = s.mode ?? 'bypassPermissions';
-  setNewDraft(s.boss === 'gemini' ? { setupId: s.id, mode, ...(s.model ? { gmodel: s.model } : {}), ...(s.effort ? { geffort: s.effort } : {}) }
+  // A setup that names only a level means it: under Auto it would do nothing, so the default model is picked with it.
+  const gmodel = s.model ?? (s.effort && state.newDraft.gmodel === 'auto' ? 'gemini-4-neon' : null);
+  setNewDraft(s.boss === 'gemini' ? { setupId: s.id, mode, ...(gmodel ? { gmodel } : {}), ...(s.effort ? { geffort: s.effort } : {}) }
     : { setupId: s.id, mode, model: s.model ?? '', effort: s.effort ?? '' });
 }
 export async function saveSetup(setup: Partial<Setup>, signal?: AbortSignal) {
+  if (lockedOut()) return false;
   try {
     const j = await quietPost('/api/setups', { setup }, signal);
     if (signal?.aborted) return false;
@@ -909,10 +1053,13 @@ export async function deleteSetup(id: string) {
   if (await post('/api/setups/delete', { id })) toast('Setup deleted.');
 }
 export async function clearHeartbeat(id: string) {
+  if (lockedOut()) return;
   const r = await request({ t: 'heartbeat', id });
   if (r.ok) toast('Heartbeat ended.'); else toast(r.error, { level: 'error' });
 }
+/** Every edit goes through here, so this one check holds for all of them. */
 export async function post(path: string, body: object) {
+  if (lockedOut()) return null;
   try {
     return await quietPost(path, body);
   } catch (e: any) {
@@ -981,6 +1128,7 @@ export function setQuery(query: string) {
     }
   }, 250);
 }
+export function setBossFilter(bossFilter: BossFilter) { set({ bossFilter }); persistUi(); }
 export function setSidebarTab(sidebarTab: SidebarTab) { set({ sidebarTab }); persistUi(); }
 export function toggleCollapsed(key: string) { set((s) => ({ collapsed: { ...s.collapsed, [key]: !(s.collapsed[key] ?? key === 'others') } })); persistUi(); }
 export const toggleArchived = () => set((s) => ({ showArchived: !s.showArchived }));

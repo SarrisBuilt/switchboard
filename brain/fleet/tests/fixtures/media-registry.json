@@ -1,0 +1,98 @@
+{
+  "comment": "Test fixture for fleet/lib/resolve-policy.mjs: synthetic media agents. It names no files; output names are synthetic test strings.",
+  "agents": [
+    {
+      "name": "content-planner",
+      "platform": "CONTENT",
+      "fleet": "content",
+      "stage": "strategist",
+      "label": "planner",
+      "description": "Test planner",
+      "area": "content",
+      "applyTypes": [],
+      "data": [],
+      "requires": [],
+      "cadences": [],
+      "ready": true,
+      "outputs": [
+        {
+          "name": "brief.json",
+          "required": true,
+          "kind": "json-object"
+        }
+      ]
+    },
+    {
+      "name": "content-qc",
+      "platform": "CONTENT",
+      "fleet": "content",
+      "stage": "verifier",
+      "label": "qc",
+      "description": "Test qc",
+      "area": "content",
+      "applyTypes": [],
+      "data": [],
+      "requires": [],
+      "cadences": [],
+      "ready": true,
+      "outputs": [
+        {
+          "name": "verdicts.json",
+          "required": true,
+          "kind": "json-object"
+        }
+      ]
+    },
+    {
+      "name": "content-stills",
+      "platform": "CONTENT",
+      "fleet": "content",
+      "stage": "media",
+      "label": "stills",
+      "description": "Test stills",
+      "area": "content",
+      "applyTypes": [],
+      "data": [],
+      "requires": [],
+      "cadences": [],
+      "ready": true,
+      "media": {
+        "maxAssets": 2
+      }
+    },
+    {
+      "name": "content-clip",
+      "platform": "CONTENT",
+      "fleet": "content",
+      "stage": "media",
+      "label": "clip",
+      "description": "Test clip",
+      "area": "content",
+      "applyTypes": [],
+      "data": [],
+      "requires": [],
+      "cadences": [],
+      "ready": true,
+      "media": {
+        "maxAssets": 1
+      }
+    },
+    {
+      "name": "content-veo",
+      "platform": "CONTENT",
+      "fleet": "content",
+      "stage": "media",
+      "label": "veo",
+      "description": "Test veo",
+      "area": "content",
+      "applyTypes": [],
+      "data": [],
+      "requires": [],
+      "cadences": [],
+      "ready": true,
+      "media": {
+        "maxAssets": 1
+      }
+    }
+  ]
+}

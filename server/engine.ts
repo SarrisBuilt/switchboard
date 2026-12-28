@@ -93,6 +93,11 @@ export type Runtime = {
   slash: string[];
   permissionMode: string;   // live, as claude reports it (manual approvals normalized to "manual")
   effort: string | null;    // what this process runs with (null = claude's default)
+  locked: boolean | null;   // started with the locked phone's limits (launch.ts LOCKED); null = a shim from before it said, so not known
+  // Proof that a request for the unlock (http.ts request-unlock) comes from this process, for as long as what it is answering can be
+  // told: random for each locked process, and gone (null) for good once a call of an earlier turn could pass for one of the next.
+  lockedToken: string | null;
+  sawUnlockTool: boolean;   // the unlock was asked for in this process
   controls: Map<string, { resolve: (r: any) => void; reject: (e: Error) => void }>;
   queries: Set<string>;     // our own requests (a reading, naming the session): their answers are not activity
   titled: boolean;          // claude gave this session a title in this process
@@ -159,6 +164,8 @@ export const validId = (id: unknown): id is string => typeof id === 'string' && 
 // remove a replacement's socket.
 const RUN_FILE = /^([0-9a-f-]{36})\.([a-z0-9]+)\.(sock|exit\.json|note)$/;
 
+const UNLOCK_TOOL = /(?:^|__)request_unlock$/; // scripts/unlock-mcp.mjs, as Claude names it
+
 const run = (cmd: string, args: string[]) => new Promise<string>((resolve, reject) => {
   execFile(cmd, args, { timeout: 15_000 }, (err, stdout, stderr) => (err ? reject(new Error(`${cmd}: ${stderr || err.message}`)) : resolve(stdout)));
 });
@@ -169,8 +176,9 @@ const userLine = (uuid: string, content: unknown[]) => JSON.stringify({ type: 'u
 /**
  * Everything a launch hands its shim (the config file it reads once): flags, environment, fallback and, for a chat Gemini
  * runs, its side of it. Pure but for the chat's stored rows, so what a chat is really started with can be checked.
+ * `lockedToken`: what one answering the locked phone asks for the unlock with (Runtime); no other is given one.
  */
-export function buildClaudeLaunch(id: string, opts: StartOpts, extra: { args: string[]; env: Record<string, string> }, login: Record<string, string>, files: { sock: string; exitFile: string }) {
+export function buildClaudeLaunch(id: string, opts: StartOpts, extra: { args: string[]; env: Record<string, string> }, login: Record<string, string>, files: { sock: string; exitFile: string }, lockedToken: string | null = null) {
   const p = prefs.get(id);
   // The stored row alone is enough: a caller that forgets to say so still gets an isolated worker.
   const isWorker = !!(opts.launch?.worker || p?.worker_of);
@@ -195,8 +203,10 @@ export function buildClaudeLaunch(id: string, opts: StartOpts, extra: { args: st
   const finalArgs = [...args, ...extra.args];
   // CLAUDE_CODE_ARTIFACT: Claude Code leaves its page tool (Artifact: publish a page on claude.ai) off in a
   // session another program runs, as every session here is. This turns it on, as in a terminal.
-  // The login environment cannot carry it (its CLAUDE variables are dropped). Locked phone chats and workers stay without it.
-  const finalEnv: Record<string, string> = { ...login, ...(locked || isWorker ? {} : { CLAUDE_CODE_ARTIFACT: '1' }), ...extra.env };
+  // The login environment cannot carry it (its CLAUDE variables are dropped). One answering the locked phone, and a worker, stay without it.
+  // Only one answering the locked phone can ask for its unlock (scripts/unlock-mcp.mjs request_unlock).
+  const finalEnv: Record<string, string> = { ...login, ...(locked || isWorker ? {} : { CLAUDE_CODE_ARTIFACT: '1' }), ...extra.env,
+    ...(locked && lockedToken ? { SB_LOCKED_URL: `http://127.0.0.1:${config.port}`, SB_LOCKED_SID: id, SB_LOCKED_TOKEN: lockedToken } : {}) };
   if (locked || isWorker) delete finalEnv.CLAUDE_CODE_ARTIFACT;
   if (isWorker && !locked) assertWorkerLaunch(finalArgs, finalEnv);
   return { id, ...files, cwd: opts.cwd, bin: config.claudeBin, args: finalArgs, env: finalEnv, workerPolicy: isWorker ? WORKER_POLICY : 0,
@@ -206,7 +216,7 @@ export function buildClaudeLaunch(id: string, opts: StartOpts, extra: { args: st
       codexBin: config.codexBin, model: config.codexModel, mode: launch.mode || 'bypassPermissions',
       ...(mixedParent ? { seed: { file: journalPath(config.dataDir, mixedParent.from), at: mixedParent.at } } : {}) },
     // A chat made while the master switch was on Gemini, or that called it by name (http.ts 'new'): Google's tool runs it, never Claude.
-    // One started on the locked phone gets the locked tool servers and nothing else (locked-gemini.ts).
+    // One answering the locked phone gets the locked tool servers and nothing else (locked-gemini.ts).
     ...(readProviderState(config.dataDir, id).provider === 'gemini'
       ? { gemini: locked ? { name: config.geminiName, persona, bin: config.geminiBin, model: config.geminiModel, rules: '', bridge: '', ids: crew.gemini.ids(), council: null, workspace: [], extra: '', locked: true, lockedMcp: config.lockedMcp }
         : { name: config.geminiName, persona, bin: config.geminiBin, model: config.geminiModel, rules: config.geminiRules, bridge: config.claudeBridge, ids: crew.gemini.ids(), council,
@@ -260,13 +270,15 @@ export class Engine extends EventEmitter {
     const cfgPath = path.join(config.runDir, `${id}.${gen}.cfg.json`);
     const rt = this.blank(id, sock, exitFile, 'starting');
     rt.effort = opts.launch?.effort ?? null;
+    rt.locked = opts.launch?.mode === LOCKED;
+    rt.lockedToken = rt.locked ? crypto.randomBytes(32).toString('hex') : null;
     rt.provider = readProviderState(config.dataDir, id).provider; // a Gemini chat is one from its first moment on screen
     this.runtimes.set(id, rt);
     this.emit('state', id);
 
     try {
       const extra = noteArgs(await opts.extra?.(), path.join(config.runDir, `${id}.${gen}.note`));
-      const cfg = buildClaudeLaunch(id, opts, extra, await loginEnv(), { sock, exitFile }); // throws before anything is written when a worker would start too wide
+      const cfg = buildClaudeLaunch(id, opts, extra, await loginEnv(), { sock, exitFile }, rt.lockedToken); // throws before anything is written when a worker would start too wide
       fs.writeFileSync(cfgPath, JSON.stringify(cfg), { mode: 0o600 });
       await run('systemd-run', ['--user', '--collect', '--quiet', `--unit=${config.unitPrefix}-${id.slice(0, 8)}-${gen}`, '--property=KillMode=process',
         `--description=Switchboard session ${id}`, `--working-directory=${opts.cwd}`, config.nodeBin, config.shimPath, cfgPath]);
@@ -285,7 +297,7 @@ export class Engine extends EventEmitter {
     return {
       id, state, sock, exitFile, conn: null, pid: null, lastSeq: 0, helloSeq: 0, inFlight: 0,
       provider: 'claude', providerFallback: false, shimVersion: 0, workerPolicy: 0, retryAt: null, codexThreadId: null,
-      turn: false, pending: new Map(), bgTasks: [], slash: [], permissionMode: '', effort: null, controls: new Map(),
+      turn: false, pending: new Map(), bgTasks: [], slash: [], permissionMode: '', effort: null, locked: null, lockedToken: null, sawUnlockTool: false, controls: new Map(),
       queries: new Set(), titled: false, titling: false, titleTries: 0, ctx: null, ctxStale: true, turnGen: 0, compacting: false, didCompact: false, compactFrom: 0,
       lastActivity: Date.now(), startedAt: Date.now(), overlay: null, mid: '', model: '', acks: new Map(), userCids: new Set(), overlayTimer: null,
     };
@@ -383,6 +395,7 @@ export class Engine extends EventEmitter {
     rt.providerFallback = h.providerFallback === true;
     rt.shimVersion = typeof h.shimVersion === 'number' ? h.shimVersion : h.providerFallback ? 1 : 0;
     rt.workerPolicy = typeof h.workerPolicy === 'number' ? h.workerPolicy : 0; // a shim from before workers were isolated does not say
+    if (typeof h.locked === 'boolean') rt.locked = h.locked; // one that does not say stays unknown, never taken for unlocked
     rt.provider = h.provider === 'codex' || h.provider === 'gemini' ? h.provider : 'claude';
     rt.retryAt = h.retryAt ?? null; rt.codexThreadId = h.threadId ?? null;
     if (h.model) rt.model = h.model;
@@ -470,6 +483,8 @@ export class Engine extends EventEmitter {
           rt.bgTasks = working(e.tasks);
           this.emit('bg', rt.id, rt.bgTasks);
           this.emit('state', rt.id);
+        } else if (e.subtype === 'unlock_tool') { // Gemini's call, which its runner tells (provider.ts)
+          rt.sawUnlockTool = true;
         } else if (e.subtype === 'notice') {
           // The shim's word to the owner (e.g. Fable's limit reached, the chat moved to Opus).
           if (fresh && typeof e.content === 'string') this.emit('notice', rt.id, e.level === 'error' ? 'error' : 'info', e.content);
@@ -521,6 +536,9 @@ export class Engine extends EventEmitter {
         this.emit('state', rt.id);
         if (fresh) { const failure = turnErrorNotice(e); if (failure) this.emit('notice', rt.id, 'error', failure); }
         return;
+      case 'assistant':
+        if (Array.isArray(e.message?.content) && e.message.content.some((b: any) => b?.type === 'tool_use' && UNLOCK_TOOL.test(b.name))) rt.sawUnlockTool = true;
+        return;
       case 'stream_event':
         this.onStream(rt, e.event);
         return;
@@ -532,6 +550,7 @@ export class Engine extends EventEmitter {
     if (ev.type === 'message_start') { rt.mid = ev.message?.id ?? ''; return; }
     if (ev.type === 'content_block_start') {
       const b = ev.content_block ?? {};
+      if (b.type === 'tool_use' && UNLOCK_TOOL.test(b.name)) rt.sawUnlockTool = true;
       const kind = b.type === 'thinking' ? 'think' : b.type === 'tool_use' ? 'tool' : 'text';
       rt.overlay = { mid: rt.mid, idx: ev.index ?? 0, kind, text: '', name: b.name };
     } else if (ev.type === 'content_block_delta' && rt.overlay) {
@@ -571,6 +590,7 @@ export class Engine extends EventEmitter {
   private onExit(rt: Runtime, x: { code: number | null; signal: string | null; stderr?: string }) {
     if (this.runtimes.get(rt.id) !== rt) return;
     this.runtimes.delete(rt.id);
+    rt.lockedToken = null;
     rt.conn?.destroy();
     fs.rmSync(rt.exitFile, { force: true });
     fs.rmSync(rt.exitFile.replace(/exit\.json$/, 'note'), { force: true });
@@ -615,7 +635,7 @@ export class Engine extends EventEmitter {
     });
   }
 
-  /** `check` throws when the sender may no longer send (signed out, phone locked): asked again once the process is up, right before the message goes. */
+  /** `check` throws when the sender may no longer send (signed out, the phone locked or unlocked meanwhile): asked again once the process is up, right before the message goes. */
   async send(id: string, msg: { uuid: string; text: string; images: Image[] }, startOpts: StartOpts, check?: () => void) {
     if (!validId(msg.uuid)) throw new UserError('Bad message id');
     let rt = this.runtimes.get(id);
@@ -650,9 +670,16 @@ export class Engine extends EventEmitter {
     this.emit('rate', this.rate);
   }
 
+  /** Does this come from the locked process now answering this chat? See Runtime.lockedToken. */
+  lockedTokenOk(id: string, token: unknown): boolean {
+    const rt = this.runtimes.get(id);
+    return rt?.locked === true && !!rt.lockedToken && typeof token === 'string' && /^[0-9a-f]{64}$/.test(token) && crypto.timingSafeEqual(Buffer.from(token), Buffer.from(rt.lockedToken));
+  }
+
   async interrupt(id: string) {
     const rt = this.runtimes.get(id);
     if (!rt) throw new UserError('Not running here.');
+    rt.lockedToken = null; // a tool call of what is stopped may still be on its way
     const cid = crypto.randomUUID();
     await this.deliver(rt, cid, JSON.stringify({ type: 'control_request', request_id: cid, request: { subtype: 'interrupt' } }), false);
   }
@@ -778,6 +805,7 @@ export class Engine extends EventEmitter {
     const mine = !!op && (e.user_message_uuid === op || (Array.isArray(e.user_message_uuids) && e.user_message_uuids.includes(op)));
     if (op && (mine || rt.inFlight === 0)) compactState.end(rt.id);
     const stopped = wasStopped(e);
+    if (stopped || e.is_error || rt.sawUnlockTool) rt.lockedToken = null;
     const alert = turnAlert(e, mine, rt.inFlight);
     if (alert) this.emit('alert', rt.id, alert);
     // Which messages this turn answered, and its final words: a page that sent one by voice reads them out.
@@ -893,6 +921,7 @@ export class Engine extends EventEmitter {
     if (!rt) return;
     this.stopping.add(id);
     rt.state = 'stopping';
+    rt.lockedToken = null;
     this.emit('state', id);
     this.raw(rt, { t: 'eof' });
     const until = Date.now() + waitMs;

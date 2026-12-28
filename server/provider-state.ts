@@ -8,6 +8,7 @@ import { Conversation, ORIGIN_KINDS, originIds, type MessageOrigin, type OriginK
 export type ProviderState = {
   provider: 'claude' | 'codex' | 'gemini'; threadId?: string; retryAt?: number; sourceOffset?: number;
   hadCodex?: boolean; pending?: any[]; active?: string; handoff?: boolean; model?: string;
+  locked?: boolean; // the app folder threadId lives in: the locked phone's or the normal one (provider.ts startGemini). Unset = from before it was kept
   accepted?: string[]; // the latest messages this session took, by id, also once answered: a retry after a restart is known by it (provider.ts send)
 };
 export const providerDir = (dataDir: string) => path.join(dataDir, 'provider');

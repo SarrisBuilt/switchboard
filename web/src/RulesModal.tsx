@@ -60,7 +60,7 @@ function Drift({ preview }: { preview: RulesPreview }) {
   const diff = useMemo(() => (assembledText === null || (liveText === null && status !== 'missing') ? null : diffLines(liveText ?? '', assembledText)), [status, liveText, assembledText]);
   if (!diff) return <p className="text-xs text-mute">There is nothing to compare: one of the two could not be read.</p>;
   if (status === 'current') return <p className="text-xs text-mute">No drift. The sheet on disk is what its sources give now.</p>;
-  const counts = <span className="font-mono"><span className="text-green-700 dark:text-green-400">+{diff.added}</span> / <span className="text-danger-ink">-{diff.removed}</span></span>;
+  const counts = <span className="font-mono"><span className="text-green-400">+{diff.added}</span> / <span className="text-danger-ink">-{diff.removed}</span></span>;
   if (diff.fallback) return (
     <div className="space-y-2 text-xs">
       <p role="status" className="rounded-lg bg-sunk px-3 py-2">Too much changed to compare line by line (up to {counts} lines). Both texts are below.</p>

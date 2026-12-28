@@ -618,7 +618,6 @@ test('a locked phone neither tries a worker\'s retry nor cancels one, also when 
   assert.equal((await p.ask({ t: 'healthCancelRetry', key: randomUUID() })).status, 'missing', 'unlocked, it is answered');
   await p.ask({ t: 'lock', on: true });
   await refused('locked again');
-  assert.deepEqual(p.heard.filter((m) => m.t === 'session' && m.id === worker), [], 'nor does it hear of the worker');
   await p.ask({ t: 'lock', on: false });
   assert.equal((await p.ask({ t: 'healthCancelRetry', key: worker })).status, 'cancelled');
   assert.equal(crew.retries.get(worker), null);
@@ -631,8 +630,8 @@ test('a phone stays locked when its line drops, for a new page and for plain req
   const first = await page('?locked=1', cookie);
   // Another page of the same phone, that does not say so itself.
   const second = await page('', cookie);
-  assert.deepEqual([second.hello.health, second.hello.sessions], [null, []]);
-  assert.equal((await second.ask({ t: 'interrupt', id: h.boss })).error, 'Unlock your phone to use this chat.', 'nor may it use an ordinary chat');
+  assert.deepEqual([second.hello.health, second.hello.sessions.some((s: any) => s.id === h.boss)], [null, true], 'the chats, but no health');
+  assert.equal((await second.ask({ t: 'interrupt', id: h.boss })).error, 'Unlock your phone to stop this chat.', 'nor may it stop an ordinary chat');
   const desk = await page();
   h.crash(h.boss);
   await desk.until((x) => x.state === 'error', 'the crash at the desk');

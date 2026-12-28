@@ -4,6 +4,20 @@ One front end for every Claude Code session on this computer: names, groups, liv
 chat, and moving a session between a terminal tab and here. New chats can be run by Claude or by
 Gemini, chosen with one switch.
 
+What sets it apart:
+
+- **Two bosses, one list.** Every chat is run by Claude or Gemini and keeps its boss. Show one boss's chats
+  with **Show: All | Gemini | Claude**, in whatever names you gave them.
+- **Auto-pick for both.** A small judge rates each message; Claude chats get a model and effort, Gemini chats
+  a thinking level.
+- **Tap-to-answer decisions.** A reply that ends in lettered options gets a button for each.
+- **Voice that knows when to stop.** Talk, be read to, leave with "I'm done", and open a locked phone for a few
+  minutes with a spoken passcode.
+- **A starter brain in the box.** Standing rules, a constitution and a model policy for both bosses, in `brain/`.
+- **A locked phone is a limited phone.** Any chat works from it, with a short list of tools, until it is unlocked.
+
+Clone it with `git clone https://github.com/SarrisBuilt/switchboard.git`.
+
 http://localhost:3040/ (loopback only until you set a public or tailnet address)
 
 "The owner" below is the one person who uses it. Every setting is an environment variable
@@ -28,18 +42,21 @@ The two bosses:
 | `SB_GEMINI_RULES` | `~/.config/switchboard/gemini-rules.md` | The rule sheet a Gemini chat is given. Write it with `node scripts/gemini-rules.mjs`: it joins `gemini/boss.md`, `gemini/tools.md` and your `~/.claude/CLAUDE.md`. The health panel shows when it is out of date and rewrites it |
 | `SB_CLAUDE_BRIDGE` | empty | An MCP server script that lets the Gemini boss hand Claude a short piece of code. Workers need no bridge |
 | `SB_WORKER_MODEL`, `SB_WORKER_EFFORT` | `opus`, `high` | What a worker chat runs on |
-| `SB_POLICY_RESOLVER` | empty | A script that decides that instead: `node <script> stage executor` prints `{"main":{"provider":"claude","alias":"opus","effort":"high"}}`. [`agent-brain-core`](https://github.com/SarrisBuilt/agent-brain-core) has one ready: `/absolute/path/to/agent-brain-core/fleet/lib/resolve-policy.mjs`. Asked when a new worker is created: when it is set and missing or failing, no new worker is created. Existing workers keep their saved model and effort |
+| `SB_POLICY_RESOLVER` | empty | A script that decides that instead: `node <script> stage executor` prints `{"main":{"provider":"claude","alias":"opus","effort":"high"}}`. The bundled brain has one ready: `/absolute/path/to/switchboard/brain/fleet/lib/resolve-policy.mjs`. Asked when a new worker is created: when it is set and missing or failing, no new worker is created. Existing workers keep their saved model and effort |
 
-Models that read chats on their own. Each command prints `{"model":"sonnet","effort":"low"}` and is
-run without a shell; empty = off:
+Models that read chats on their own. Each command prints `{"model":"sonnet","effort":"low"}` (other fields
+are ignored) and is run without a shell; empty = off:
 
 | Setting | What it turns on |
 |---|---|
-| `SB_ROUTER_CMD` | Auto-pick: a judge picks the model and effort for each message (`server/router.ts`; never above Opus at xhigh, see `CEILING`) |
+| `SB_ROUTER_CMD` | Auto-pick: a judge rates each message. A Claude chat gets a model and effort (never above Opus at xhigh, see `CEILING`), a Gemini chat a thinking level (`server/router.ts`) |
 | `SB_PROGRESS_CMD` | Left unfinished: how a quiet chat ended |
 | `SB_FILING_CMD` | New chats filed in your groups. `SB_FILING_SKIP` names groups never offered, `A\|B` |
 
-A command with no spaces inside its JSON works as is: `SB_ROUTER_CMD=echo {"model":"sonnet","effort":"low"}`.
+The bundled brain answers all three from its one policy file; the exact lines are under Bundled Starter Brain.
+Each is split at its spaces, so no path in it may hold one, and quotes mean nothing. Write `node` with its full
+path when the service that runs Switchboard does not have it on its `PATH`. A fixed answer works too:
+`SB_ROUTER_CMD=echo {"model":"sonnet","effort":"low"}`.
 
 Google Workspace and Asana, for a chat Gemini runs. Each signs in from its own file:
 
@@ -59,49 +76,70 @@ Hooks of your own. Unset, or naming a file that is not there, they do nothing:
 |---|---|
 | `SB_PERSONA_HOOK` | An executable that gives the chats a personality. The contract is at the top of `server/persona.ts`. The Swear button shows only with it |
 | `SB_ROUTINE_SCRIPT`, `SB_ROUTINE_DIR` | A script to run once a reply has been heard to its end (`server/afterspeech.ts`) |
-| `SB_LOCKED_MCP`, `SB_LOCKED_ROUTINES` | The only tool servers a chat started on a locked phone gets (a Claude `--mcp-config` file), and a text of routines for it |
+| `SB_LOCKED_MCP`, `SB_LOCKED_ROUTINES` | The only tool servers a chat has while it answers a locked phone (a Claude `--mcp-config` file), and a text of routines for it |
+
+The spoken passcode has no setting and no default: it is off until you set one (see Locked phone below).
 
 Away from this computer: `SB_PUBLIC_ORIGIN` (a public address, with passkeys; needs HTTPS in front) or
 `SB_TAILNET_HOST` with `SB_OWNER`. Unset, only this computer gets in. The rest of the settings are in
 `server/config.ts`, each with a note.
 
-## Required Brain Files (Dependency)
+## Bundled Starter Brain (`brain/`)
 
-Switchboard runs the chats; the rules and the model policy they follow live outside it. For full
-dual-boss operation it depends on [`agent-brain-core`](https://github.com/SarrisBuilt/agent-brain-core)
-(MIT), a small starter set with no domain content. Clone it anywhere on this computer whose path has
-no spaces. Without it Switchboard still starts, with the limits noted below.
+Switchboard runs the chats; the rules and the model policy they follow are in `brain/`, in this same repository.
+It is lean and domain-neutral: standing rules, a dual-boss overlay, engineering and system guardrails, a Layer-0
+constitution, and the resolver that reads the model policy. It holds no client data and no domain playbooks;
+yours stay in a private place of your own. Nothing in it is used until you do the steps below: without them
+Switchboard still starts, Claude runs with its default behavior, and the Gemini sheet holds only `gemini/boss.md`
+and `gemini/tools.md`. `brain/README.md` has the details.
 
-**Standing rules (`~/.claude/CLAUDE.md`).** Both bosses work from this one file. Claude chats read it
-natively. For Gemini chats, `node scripts/gemini-rules.mjs` (or System health -> Refresh) joins
-`gemini/boss.md`, `gemini/tools.md` and `~/.claude/CLAUDE.md` into
-`~/.config/switchboard/gemini-rules.md`, and puts the constitution in place of its
-`@/absolute/path/to/agent-brain-core/fleet/constitution.md` line.
+**1. Standing rules.** Both bosses work from `~/.claude/CLAUDE.md`. This backs yours up and writes the new
+rules beside it, as `~/.claude/CLAUDE.switchboard-brain.md`; it also adds three engineering rules to
+`~/.claude/rules/`, only where you have none of that name:
 
-1. Back up your own file first, if you have one:
+    node /absolute/path/to/switchboard/brain/install.mjs "Your Name"
 
-       [ -e ~/.claude/CLAUDE.md ] && cp ~/.claude/CLAUDE.md ~/.claude/CLAUDE.md.bak
+With no `~/.claude/CLAUDE.md` of your own, make it the one in use. Otherwise open both, copy over the
+sections you want, and take its last line, the constitution import, as it is:
 
-2. Fill in `rules/CLAUDE.template.md` from agent-brain-core as its README says. With a file of your
-   own already there, merge the sections you want into it; never copy the template over it.
-3. Write the rule sheet, here and again after every change to the rules, then check it:
+    mv -n ~/.claude/CLAUDE.switchboard-brain.md ~/.claude/CLAUDE.md
 
-       node scripts/gemini-rules.mjs
-       node scripts/gemini-rules.mjs --check
+`node /absolute/path/to/switchboard/brain/install.mjs --undo` removes the rule files it
+added. One you have edited since stays, and is named. Where a symlink stands in for `~/.claude` or a file in it that
+this works on, it stops before it changes anything.
 
-Without a `~/.claude/CLAUDE.md`, Claude runs with its default behavior, and the Gemini sheet holds only
-`gemini/boss.md` and `gemini/tools.md` with `(none written yet)` where your rules would be.
+**2. The Gemini rule sheet.** Claude chats read `~/.claude/CLAUDE.md` natively. For Gemini chats this joins
+`gemini/boss.md`, `gemini/tools.md` and `~/.claude/CLAUDE.md` into `~/.config/switchboard/gemini-rules.md`, and puts
+the constitution in place of its `@/absolute/path/to/switchboard/brain/fleet/constitution.md` line. Run it again
+after every change to the rules (or System health -> Refresh):
 
-**Worker model policy (`SB_POLICY_RESOLVER`).** Point it at
-`/absolute/path/to/agent-brain-core/fleet/lib/resolve-policy.mjs` and restart Switchboard. It is asked
-when a new worker is created: the worker gets the model and effort of the `executor` stage of
-`fleet/model-policy.json` there, and keeps them.
+    cd /absolute/path/to/switchboard
+    node scripts/gemini-rules.mjs
+    node scripts/gemini-rules.mjs --check
 
-- Unset: new workers get `SB_WORKER_MODEL` and `SB_WORKER_EFFORT`.
-- Set, but missing or failing: creating a worker fails closed. Switchboard refuses to create new workers
-  and says so; it never falls back to those two settings.
-- Existing workers are not affected either way: follow-ups and retries run on the model and effort saved
-  when the worker was created.
+**3. The model policy.** Fit the models in `brain/fleet/model-policy.json` to your accounts, set these in the
+environment Switchboard starts with, and restart it:
+
+    SB_POLICY_RESOLVER=/absolute/path/to/switchboard/brain/fleet/lib/resolve-policy.mjs
+    SB_ROUTER_CMD=node /absolute/path/to/switchboard/brain/fleet/lib/resolve-policy.mjs mechanical chat_router
+    SB_PROGRESS_CMD=node /absolute/path/to/switchboard/brain/fleet/lib/resolve-policy.mjs mechanical chat_progress
+    SB_FILING_CMD=node /absolute/path/to/switchboard/brain/fleet/lib/resolve-policy.mjs mechanical chat_filer
+
+| Setting | What the policy is asked | When it is missing or fails |
+|---|---|---|
+| `SB_POLICY_RESOLVER` | `stage executor`: a new worker's model and effort | No new worker is created |
+| `SB_ROUTER_CMD` | `mechanical chat_router`: the judge behind auto-pick | A Claude chat keeps the model it is on (a spoken message still gets its floor); a Gemini chat gets a safe level |
+| `SB_PROGRESS_CMD` | `mechanical chat_progress`: the reader of quiet chats | The chat is left unjudged and tried again later, a few times |
+| `SB_FILING_CMD` | `mechanical chat_filer`: the reader that files new chats | The chat stays where it is and is tried again later, a few times |
+
+The first is a script path, the other three are whole commands. A policy that does not validate counts as
+failing for all four: the resolver then prints its errors and no route. About the workers:
+
+- `SB_POLICY_RESOLVER` unset: new workers get `SB_WORKER_MODEL` and `SB_WORKER_EFFORT`.
+- Set, but missing or failing: creating a worker fails closed. Switchboard refuses and says so; it never falls
+  back to those two settings.
+- Existing workers are not affected either way: follow-ups and retries run on the model and effort saved when
+  the worker was created.
 
 ## How it works
 
@@ -116,12 +154,30 @@ when a new worker is created: the worker gets the model and effort of the `execu
   daemon restart never stops a reply. Sessions launch from `~` (Claude keys memory by folder)
   with the same environment a terminal tab gets. Idle ones stop after 30 minutes; the next
   message resumes them.
-- **Bosses**: the master switch at the top of the list decides who runs every chat made from then on.
-  Claude-run chats are orange, Gemini-run ones blue, and a chat keeps its boss for good. Gemini
+- **Bosses**: the switch at the bottom of the list ("New chats go to") decides who runs every chat made from
+  then on. Claude-run chats are amber, Gemini-run ones blue, and a chat keeps its boss for good. A message
+  that starts a chat and opens with a boss's name goes to that boss, typed or spoken. Gemini
   chats run through Google's `agy acp` (`server/provider.ts`) and get tools of their own: saved
   setups, up to six Claude workers that open in a drawer beside the chat, and heartbeats
   (`server/crew.ts`, `scripts/boss-mcp.mjs`). Said aloud, a boss's name sends the words to a chat of
-  that boss, and one sentence can call both (`web/src/called.ts`).
+  that boss, and one sentence can call both (`web/src/called.ts`). **Show: All | Gemini | Claude** above the list
+  shows one boss's chats, with their workers, over any view or search; it never changes what a bulk action
+  touches (`web/src/boss-filter.ts`).
+- **Auto-pick**: with `SB_ROUTER_CMD` set, a judge reads each message with a little of what came before and
+  rates it. In a Claude chat that becomes a model and effort. A Gemini chat stays on Neon, so its prompt cache
+  holds, and gets a thinking level: `low`, `medium`, `high` or `xhigh`. A one-word approval ("yes", "go ahead")
+  never lowers what the chat was running at. When the judge cannot say, a Gemini chat gets at least `high` for a
+  typed message and `medium` for a spoken one. A small spoken command ("turn the lights off", "set a timer") in
+  a Gemini chat is known by its words and skips the judge. Anything you pick by hand stays fixed
+  (`server/router.ts`).
+- **Decision cards**: when a reply asks you something with lettered options, `- **A. Do it.** detail`, each
+  option is a button under it, the recommended one marked. A tap sends that letter into the chat, once: a question
+  already answered, or replaced by a newer one, takes no second letter, on any screen or after a restart, and
+  one that may or may not have arrived is never sent again. It pairs with the decision layout in
+  `brain/rules/CLAUDE.template.md` (`web/src/decision-options.ts`, `server/answer.ts`).
+- **The line to the page**: one WebSocket, compressed for a slow phone. A page back from sleep asks whether its
+  line still works, takes only the answer to that very question, and connects again when none comes; what it
+  was sending goes again under the same ids, so nothing arrives twice.
 - **Workers**: a worker is Claude with coding tools only (files, search, web, subagents, plan mode, Bash)
   and no tool servers at all. Every launch is checked and refused if a flag or variable would widen it
   (`server/worker-policy.ts`), and the sandbox chip on a worker's header lists what it may use. This limits Claude's tools and tool
@@ -175,8 +231,14 @@ when a new worker is created: the worker gets the model and effort of the `execu
   the other), and `SB_VOICES` offers more, a JSON list of
   `{"id","name","note","model","tag","settings"}` where `tag` is a spoken-style direction.
   Home-screen button: the installed app's shortcut "Talk" (manifest `shortcuts`) opens
-  `/talk`, which goes to the chat last spoken to (a new one if it is gone), turns keep talking
-  on and opens the mic without a tap (an installed app may play and record without one).
+  `/talk`: a new chat, keep talking on and the mic open without a tap (an installed app may play and record
+  without one).
+  Leaving: "I'm done", "bye", "close" or "back to music", when that is all you say, ends voice at once. Nothing is
+  sent, a reply still on its way stays on screen, and the music goes on. In a phone app, 2 headset taps with
+  nothing going on do the same.
+  Sounds in a phone app: a soft note twice when the mic can be opened, two rising when it is on, two falling
+  when it has closed with something recorded, and two quick high ones when your words have arrived. A line above
+  the message box says who is listening, thinking or speaking.
   `server/voice.ts`, `web/src/voice.ts`, `test/voice.test.ts`.
 - **Alerts**: a device that switches them on (Phone and other devices) is told when a
   session finishes, needs an answer or stops with an error, also with the app closed. Web
@@ -194,16 +256,35 @@ when a new worker is created: the worker gets the model and effort of the `execu
   such an id may also name the chat's boss.
 - **Phone app** (optional, not included): an Android WebView of this site that offers the page
   `window.SwitchboardPhone` can forward the phone's message alerts, hold the mic button, and say when
-  the phone is locked (`server/inbox.ts`, `web/src/store.ts`). While it is locked, only chats started
-  locked can be seen or opened, and they get only the tools in `SB_LOCKED_MCP`. `SB_ANDROID_PACKAGE`
+  the phone is locked (`server/inbox.ts`, `web/src/store.ts`). `SB_ANDROID_PACKAGE`
   and `SB_ANDROID_CERT_SHA256` let the app sign in with the same passkeys.
   With the app closed, its background service can keep the **phone link** open: a long poll on
   `GET /api/link`, answered with `POST /api/link/answer`, both signed in as that phone. The header
-  `X-Switchboard-Link-Caps` names what the app answers there (`messages,contacts,reply,sms,here,...`); a
+  `X-Switchboard-Link-Caps` names what the app answers there (`messages,contacts,reply,sms,call,status,setting,navigate,open_app,notifications,here`); a
   request it did not name goes to its open page or is refused. Each request carries how long it is
   good for and is handed over once, and a reply or text whose answer never came is reported as
   unclear, never sent again. A command of your own on this computer reads and replies through
-  `/api/inbox`. The messages are written down in `test/fixtures/link-protocol.json`.
+  `/api/inbox`, places a call to a number it looked up, and uses the phone's own controls: status, a few
+  settings, directions, opening an app, and its notifications. The messages are written down in
+  `test/fixtures/link-protocol.json`.
+- **Locked phone**: being locked belongs to the phone, not to a chat. While a sign-in's phone is locked, its page
+  can read every chat and talk to any, and changes nothing else. What it says runs in a process with
+  only the tools in `SB_LOCKED_MCP`: no commands, files or search. The next message from an unlocked page starts
+  the same chat again with everything. A chat that is at work is never swapped under its work, and a chat that
+  moved to Codex cannot answer a locked phone.
+- **Spoken passcode** (off until you set one): under Phone and other devices, or
+  `node scripts/voice-passcode.mjs set [--ttl <minutes>]`, which reads it from stdin. Then "unlock" and the
+  passcode, said to a locked phone's page, opens it for that many minutes (10 by default, 60 at most); "lock", Lock
+  now, the phone reporting in, or a changed passcode ends it. Only a salted scrypt hash is kept. What you said is
+  never stored, logged, shown or sent to a chat here, but like all speech it goes to ElevenLabs to be written down. Three wrong tries from one sign-in, or ten from all, shut it
+  for 5 minutes. It works only for a signed-in phone on the public address, and it is a convenience, not a second
+  factor: whoever overhears it and holds that phone can use it. `clear` turns it off, `status` says which.
+  To let a locked chat ask for it and carry on by itself once you have said it, name the tool
+  server `phone` in the `SB_LOCKED_MCP` file:
+
+      { "mcpServers": { "phone": { "command": "node", "args": ["/absolute/path/to/switchboard/scripts/unlock-mcp.mjs"] } } }
+
+  (`server/voice-passcode.ts`, `web/src/spoken.ts`).
 - **Titles**: a session started here gets its title from Claude after its first reply (the
   `generate_session_title` request Claude's own SDK uses; Claude saves it in the transcript).
   Until then, and for a session nobody named, the list shows a short form of the first prompt:
@@ -252,8 +333,8 @@ when a new worker is created: the worker gets the model and effort of the `execu
   and why, health problems and what is running now, each only when there is any.
 - **Tool calls**: an edit opens as a line-by-line diff, with the raw input one click away; inputs,
   results and replies can be copied; Failures shows only the calls that failed.
-- **Look**: the flask in the corner bubbles while any session is working and pulses red while
-  the page reconnects. Sessions that need you sit in a tray of their own at the top, their state
+- **Look**: one dark look on every device, with the accent of whoever runs the open chat. The emblem in the corner
+  moves while any session is working and pulses red while the page reconnects. Sessions that need you sit in a tray of their own at the top, their state
   on a coloured pill and, under the title, what they need. Below it, Recent lists the sessions with the
   latest activity, newest first, 15 at a time, each with its group's tag. Each group has a letter in a colour of its own, chosen by the group's place
   among all groups ever made (`n` in `server/db.ts`), so reordering, renaming or deleting groups
@@ -272,6 +353,7 @@ when a new worker is created: the worker gets the model and effort of the `execu
 
     npm run build        # web UI into web/dist (the daemon serves it)
     npm test             # transcript adapter, pairing, search, grouping, branch placement, alert, background and usage fixtures
+    npm run test:brain   # the bundled brain: the model policy, its resolver and the installer
     npm run typecheck     # the server; the page: npx tsc --noEmit -p web/tsconfig.json
     systemctl --user restart switchboard   # sessions keep running
     journalctl --user -u switchboard -f
@@ -322,31 +404,11 @@ Verification:
     node scripts/smoke-fallback-app.mjs    # isolated app, shims, approvals, restart and return
     node scripts/smoke-fallback.mjs        # one tiny real Codex subscription turn
 
-## Portable Rig Coverage
+## What is not included
 
-This repository needs one companion for full dual-boss operation, and sits beside two optional,
-client-agnostic build kits:
-
-1. **Switchboard (`switchboard-kit`)** - Dual-boss chat harness (Claude and Gemini via `agy acp`),
-   auto-router, Codex fallback, isolated workers in a drawer, 3-seat council, Google Workspace and Asana MCP
-   servers, voice routing, locked-phone isolation, and optional passkeys.
-2. **Agent Brain Core ([`agent-brain-core`](https://github.com/SarrisBuilt/agent-brain-core))** - The
-   required brain files: standing rules, constitution, and the worker model policy. Point
-   `SB_POLICY_RESOLVER` at `agent-brain-core/fleet/lib/resolve-policy.mjs` (as an absolute path). See
-   Required Brain Files above.
-3. **Ads Fleet (`ads-fleet-kit`, optional)** - Multi-agent paid-media research and optimization engine
-   (Google Ads end to end, LinkedIn review pipeline, Meta defs, Postgres data layer, file-backed
-   board, DataForSEO research, and Claude/Codex bridge). Point `SB_CLAUDE_BRIDGE` here if you want
-   Gemini boss chats to run short one-shot Claude code calls alongside worker chats. It carries a
-   policy sheet of its own: to route worker models from that one instead, point `SB_POLICY_RESOLVER`
-   at `ads-fleet/fleet/lib/resolve-policy.mjs`. Only one resolver is used at a time.
-4. **Marketing Portal (`marketing-portal-kit`, optional)** - Standalone Next.js portal and optimization
-   engine for Google Ads, GA4, and LinkedIn Ads with approve/apply/undo and filing APIs.
-
-**Not included in this kit:** personal home-control scripts (lights, music, fan, pantry), CRM or
-invoicing apps, native mobile wrapper APKs (`window.SwitchboardPhone` is the browser bridge
-contract), and live API keys or OAuth tokens. All external accounts (`claude`, `agy`, `codex`,
-Google OAuth, Asana PAT, ElevenLabs) must be configured locally by the operator.
+Home-control, music or phone scripts, a CRM, a native phone app (`window.SwitchboardPhone` is the browser bridge
+contract), domain playbooks, and live API keys or OAuth tokens. All external accounts (`claude`, `agy`, `codex`,
+Google OAuth, Asana PAT, ElevenLabs) are set up locally by the operator.
 
 ## License
 

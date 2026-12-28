@@ -27,7 +27,7 @@ export function FleetView() {
   const old = !!fleet?.tape && (fleet.failed || now - fleet.at > STALE);
   return (
     <section className="flex h-full min-h-0 flex-col">
-      <header className="safe-t border-b border-line bg-panel">
+      <header className="bar glass safe-t">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-2 py-2 md:px-4">
           <button onClick={() => select(null)} className="rounded p-1 text-mute hover:text-ink md:hidden" aria-label="Back to sessions">
             <Icon name="back" size={20} />
@@ -255,7 +255,7 @@ function Strip({ lanes, you, hours, now, t0, t1, lane, mark, onPick }: {
             {(days[0] ?? t1) - t0 > (t1 - t0) * 0.09 && <span className="absolute top-1 left-1.5 font-bold whitespace-nowrap">{weekday(t0)}</span>}
             {days.map((m) => <span key={m} className="absolute top-1 pl-1.5 font-bold whitespace-nowrap" style={{ left: x(m) }}>{weekday(m)}</span>)}
             {hoursOf.map(([t, label]) => <span key={t} className="absolute bottom-0.5 -translate-x-1/2 text-[10px] text-faint" style={{ left: x(t) }}>{label}</span>)}
-            <span className="absolute bottom-0.5 -translate-x-full rounded bg-accent px-1 text-[10px] leading-4 font-bold whitespace-nowrap text-white dark:text-black" style={{ left: x(now) }}>now {clock(now)}</span>
+            <span className="absolute bottom-0.5 -translate-x-full rounded bg-accent px-1 text-[10px] leading-4 font-bold whitespace-nowrap text-on" style={{ left: x(now) }}>now {clock(now)}</span>
             <span className="absolute bottom-0.5 pl-1.5 text-[10px] whitespace-nowrap text-faint" style={{ left: x(now) }}>scheduled</span>
           </div>
         </div>

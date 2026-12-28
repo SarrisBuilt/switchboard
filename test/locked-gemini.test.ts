@@ -1,5 +1,6 @@
 // Gemini on the locked phone (server/locked-gemini.ts, provider.ts, http.ts): only the locked tool servers, refused at
-// every layer, nothing started when a layer is not in place, and a locked phone that reaches no unlocked chat.
+// every layer, nothing started when a layer is not in place. And the locked phone over the socket: it sees every chat, what
+// it sends runs with its limits, and it changes nothing else. The swap of a real process is in lock-swap.test.ts.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -208,7 +209,7 @@ test('a locked Gemini chat keeps its mode, and is not started when its limits ca
   for (const m of ['bypassPermissions', 'acceptEdits', 'plan', 'default']) {
     r.send(JSON.stringify({ type: 'control_request', request_id: m, request: { subtype: 'set_permission_mode', mode: m } }));
     const a = await waitFor(() => events.find((e) => e.type === 'control_response' && e.response.request_id === m));
-    assert.deepEqual([a.response.subtype, a.response.error], ['error', 'A chat started on the locked phone keeps its limits.']);
+    assert.deepEqual([a.response.subtype, a.response.error], ['error', 'This chat runs with the locked phone\'s limits until its next message from an unlocked one.']);
   }
   assert.equal(r.mode, 'locked');
   fs.mkdirSync(path.join(f.dataDir, 'locked-work'), { recursive: true });
@@ -233,7 +234,8 @@ const port = await new Promise<number>((done) => { const s = net.createServer().
 const dir = tmp('hub');
 // Set before the server modules load: they read the environment once.
 Object.assign(process.env, { SB_DATA: dir, SB_RUN: path.join(dir, 'run'), SB_PORT: String(port), SB_ROUTER_CMD: '', SB_CONTEXT_CMD: '', SB_LOCKED_ROUTINES: '/nonexistent' });
-const { startServer } = await import('../server/http.ts');
+const { startServer, LOCKED_NOTE } = await import('../server/http.ts');
+const { setups } = await import('../server/crew.ts');
 const { meta, prefs } = await import('../server/db.ts');
 const { statePath, readProviderState } = await import('../server/provider-state.ts');
 const { config } = await import('../server/config.ts');
@@ -247,10 +249,12 @@ const catalog = Object.assign(new EventEmitter(), {
 });
 const sends: { id: string; opts: any }[] = [], touched: string[] = [];
 const engine = Object.assign(new EventEmitter(), {
-  rate: null, runtimes: new Map(), lastSlash: [], noteUser(id: string) { touched.push(id); }, isSettled: () => true,
-  interrupt: async (id: string) => { touched.push(id); }, stop: async (id: string) => { touched.push(`stop ${id}`); },
+  rate: null, runtimes: new Map<string, any>(), lastSlash: [], noteUser(id: string) { touched.push(id); }, isSettled: () => true,
+  interrupt: async (id: string) => { touched.push(`interrupt ${id}`); }, stop: async (id: string) => { touched.push(`stop ${id}`); engine.runtimes.delete(id); },
   send: async (id: string, _m: object, opts: any) => { sends.push({ id, opts }); },
 });
+/** A process at rest, started with the locked phone's limits, without, or by a shim that does not say. */
+const idle = (locked: boolean | null) => ({ locked, state: 'running', provider: 'claude', shimVersion: 4, conn: {}, turn: false, inFlight: 0, userCids: new Set(), pending: new Map(), bgTasks: [], acks: new Map(), slash: [] });
 const open = new Set<WebSocket>();
 let gateHeld: Promise<void> | null = null; // a test holds the session gate by setting this
 const own = { exclusive: async (_id: string, fn: () => Promise<unknown>) => { await gateHeld; return fn(); }, takeover: async (id: string) => { touched.push(id); }, openInTerminal: async (id: string) => { touched.push(id); } };
@@ -274,14 +278,14 @@ async function page(locked: boolean) {
   return p;
 }
 const spoken = (text: string) => `${text}\n\n(Sent by voice. The first lines of your reply are read aloud.)`;
-const UNLOCK = 'Unlock your phone to use this chat.';
+const STOP = 'Unlock your phone to stop this chat.';
 
 test('socket: the locked phone', async (t) => {
   const server = startServer(catalog as any, engine as any, own as any);
   await new Promise<void>((done) => (server.listening ? done() : server.once('listening', () => done())));
   t.after(() => { for (const ws of open) ws.terminate(); server.closeAllConnections(); server.close(); });
 
-  await t.test('starts Claude and Gemini chats in either order, by name or by the switch, and both survive a restart', async () => {
+  await t.test('starts Claude and Gemini chats in either order, by name or by the switch, run locked and never stored so', async () => {
     const p = await page(true), made: [string, string][] = [];
     for (const [master, order] of [['claude', ['gemini', 'claude', null]], ['gemini', ['claude', 'gemini', null]]] as const) {
       meta.set('boss', master);
@@ -293,8 +297,9 @@ test('socket: the locked phone', async (t) => {
         made.push([id, boss ?? master]);
         assert.equal(sends.at(-1)!.id, id);
         assert.equal(sends.at(-1)!.opts.launch.mode, 'locked');
-        assert.match((await sends.at(-1)!.opts.extra()).note, /limited on purpose/);
-        assert.equal((await p.ask({ t: 'send', id, uuid: randomUUID(), text: 'and the door' })).ok, true, 'and goes on in it');
+        assert.match((await sends.at(-1)!.opts.extra()).note, /this turn is limited/);
+        assert.equal((await p.ask({ t: 'send', id, uuid: randomUUID(), text: 'and the fan' })).ok, true, 'and goes on in it');
+        assert.equal(sends.at(-1)!.opts.launch.mode, 'locked');
       }
     }
     // Read again by a process of its own, as after a restart.
@@ -302,94 +307,141 @@ test('socket: the locked phone', async (t) => {
       const { prefs } = await import(${JSON.stringify(path.resolve(import.meta.dirname, '../server/db.ts'))});
       const { readProviderState } = await import(${JSON.stringify(path.resolve(import.meta.dirname, '../server/provider-state.ts'))});
       console.log(JSON.stringify(${JSON.stringify(made.map(([id]) => id))}.map((id) => [id, readProviderState(process.env.SB_DATA, id).provider, prefs.get(id).perm_mode])));`], { encoding: 'utf8', env: process.env }).trim().split('\n').at(-1)!);
-    assert.deepEqual(again, made.map(([id, boss]) => [id, boss, 'locked']));
+    assert.deepEqual(again, made.map(([id, boss]) => [id, boss, null]));
   });
 
-  await t.test('gets a locked chat whatever mode its page asks for, with no background, setup or command', async () => {
+  await t.test('a name typed first picks who answers and nothing else: the limits hold, and a chat never changes hands', async () => {
+    const p = await page(true);
+    for (const [master, name, by] of [['claude', 'Gemini', 'gemini'], ['gemini', 'Claude', 'claude']] as const) {
+      meta.set('boss', master);
+      const id = randomUUID(), runs = () => readProviderState(process.env.SB_DATA!, id).provider;
+      const r = await p.ask({ t: 'new', id, uuid: randomUUID(), text: `${name}, lights on`, mode: 'bypassPermissions', boss: master });
+      assert.equal(r.ok, true, r.error);
+      assert.deepEqual([runs(), sends.at(-1)!.opts.launch.mode, prefs.get(id)?.perm_mode], [by, 'locked', null]);
+      const other = name === 'Claude' ? 'Gemini' : 'Claude';
+      assert.equal((await p.ask({ t: 'send', id, uuid: randomUUID(), text: `${other}, and the fan`, boss: master })).ok, true);
+      assert.deepEqual([runs(), sends.at(-1)!.opts.launch.mode], [by, 'locked'], 'the other name in a chat that exists');
+    }
+  });
+
+  await t.test('gets its limits whatever mode its page asks for, with no background, setup or command', async () => {
     const p = await page(true);
     meta.set('boss', 'gemini');
+    const setup = setups.save({ name: 'Mine', boss: 'gemini', prompt: 'SETUP WORDS' });
     for (const mode of [undefined, 'bypassPermissions', 'plan']) {
       const id = randomUUID();
-      const r = await p.ask({ t: 'new', id, uuid: randomUUID(), text: 'Lights on', contextId: 'client:1', setupId: 'x', ...(mode ? { mode } : {}) });
+      const r = await p.ask({ t: 'new', id, uuid: randomUUID(), text: 'Lights on', contextId: 'client:1', setupId: setup.id, ...(mode ? { mode } : {}) });
       assert.equal(r.ok, true, r.error);
-      assert.deepEqual([prefs.get(id)?.perm_mode, prefs.get(id)?.context_id, prefs.get(id)?.setup_prompt], ['locked', null, null], String(mode));
+      assert.deepEqual([prefs.get(id)?.perm_mode, prefs.get(id)?.context_id, prefs.get(id)?.setup_prompt], [null, null, null], String(mode));
       assert.equal(sends.at(-1)!.opts.launch.mode, 'locked');
     }
-    const r = await p.ask({ t: 'new', id: randomUUID(), uuid: randomUUID(), text: '/help' });
-    assert.match(r.error, /Commands are off/);
+    const id = randomUUID(), n = sends.length;
+    assert.match((await p.ask({ t: 'new', id, uuid: randomUUID(), text: '/help' })).error, /Commands are off while your phone is locked/);
+    assert.deepEqual([sends.length, prefs.get(id)], [n, undefined], 'and leaves no chat behind');
   });
 
-  await t.test('never reaches a chat that was not started locked, even one its page has no row of', async () => {
+  await t.test('sees, reads and talks to any chat; what it says there runs locked with none of the chat\'s background', async () => {
     const free = await page(false), p = await page(true);
     meta.set('boss', 'claude');
     const id = randomUUID();
+    assert.equal((await free.ask({ t: 'new', id, uuid: randomUUID(), text: 'Work', mode: 'acceptEdits' })).ok, true);
+    assert.equal(sends.at(-1)!.opts.launch.mode, 'acceptEdits');
+    prefs.set(id, { context_id: 'client:9', context_name: 'Acme', setup_prompt: 'SETUP WORDS', branch_of: randomUUID() });
+    const row = JSON.stringify({ ...prefs.get(id), seen_at: 0 });
+    for (const m of [{ t: 'sub' }, { t: 'more', before: 9 }, { t: 'seen' }, { t: 'send', uuid: randomUUID(), text: 'Lights on', mode: 'bypassPermissions' }, { t: 'new', uuid: randomUUID(), text: 'And the fan' }]) {
+      const r = await p.ask({ ...m, id });
+      assert.equal(r.ok, true, `${m.t}: ${r.error}`);
+    }
+    for (const s of sends.slice(-2)) {
+      assert.deepEqual([s.id, s.opts.launch.mode], [id, 'locked']);
+      const extra = await s.opts.extra();
+      assert.equal(extra.note, LOCKED_NOTE, 'its note and nothing beside it');
+      assert.deepEqual(extra.env, {});
+    }
+    assert.equal(JSON.stringify({ ...prefs.get(id), seen_at: 0 }), row, 'the chat keeps its own settings');
+    // From the desk it runs as it did, with its own notes (its background: a command this hub is not given).
+    prefs.set(id, { context_id: null });
+    assert.equal((await free.ask({ t: 'send', id, uuid: randomUUID(), text: 'x' })).ok, true);
+    assert.equal(sends.at(-1)!.opts.launch.mode, 'acceptEdits');
+    const { note } = await sends.at(-1)!.opts.extra();
+    assert.match(note, /SETUP WORDS/); assert.doesNotMatch(note, /locked/);
+  });
+
+  await t.test('changes nothing else, and stops only what runs with its limits', async () => {
+    const free = await page(false), p = await page(true), id = randomUUID();
     assert.equal((await free.ask({ t: 'new', id, uuid: randomUUID(), text: 'Work' })).ok, true);
     const outside = randomUUID(); // a terminal's chat: on the list, never started here
     views.set(outside, { id: outside, title: 'Terminal', where: 'terminal', cwd: dir, status: 'idle', provider: 'claude' });
     const row = JSON.stringify(prefs.get(id)), n = sends.length;
     touched.length = 0;
+    const privileged: [object, RegExp][] = [[{ t: 'peek' }, /open a worker/], [{ t: 'branch', newId: randomUUID() }, /branch a chat/], [{ t: 'terminal' }, /open a terminal/], [{ t: 'takeover', force: true }, /take over a chat/],
+      [{ t: 'takeoverAll' }, /take over chats/], [{ t: 'mode', mode: 'manual' }, /change permissions/], [{ t: 'mode', mode: 'plan' }, /change permissions/], [{ t: 'model', model: 'opus' }, /change the model/], [{ t: 'effort', effort: 'low' }, /change the effort/],
+      [{ t: 'autoroute', on: true }, /change auto-pick/], [{ t: 'autocompact', on: false }, /change auto-compact/], [{ t: 'retryClaude' }, /try Claude again/], [{ t: 'respond', requestId: 'q', response: { behavior: 'allow', updatedInput: {} } }, /answer this/],
+      [{ t: 'heartbeat' }, /end the heartbeat/], [{ t: 'stopTask', taskId: 'x' }, /stop a task/], [{ t: 'constructor' }, /do that/],
+      [{ t: 'healthRetry', kind: 'heartbeat', key: 'x' }, /manage system health/], [{ t: 'healthCancelRetry', key: 'x' }, /manage system health/], [{ t: 'healthRefreshRules' }, /manage system health/]];
     for (const target of [id, outside]) {
-      const uuid = randomUUID();
-      for (const m of [{ t: 'new', uuid, text: 'x' }, { t: 'new', uuid, text: spoken('Gemini, x'), boss: 'gemini', mode: 'locked' }, { t: 'send', uuid, text: 'x' }, { t: 'send', uuid, text: 'x', mode: 'locked' },
-        { t: 'sub' }, { t: 'more', before: 9 }, { t: 'interrupt' }, { t: 'stop' }, { t: 'takeover', force: true }, { t: 'terminal' }, { t: 'model', model: 'opus' }, { t: 'effort', effort: 'low' }, { t: 'mode', mode: 'manual' },
-        { t: 'respond', requestId: 'q', response: { behavior: 'allow', updatedInput: {} } }, { t: 'branch', newId: randomUUID() }, { t: 'autoroute', on: true }, { t: 'retryClaude' }, { t: 'autocompact', on: false }]) {
+      for (const [m, what] of privileged) {
         const r = await p.ask({ ...m, id: target });
-        assert.deepEqual([r.ok, r.error], [false, UNLOCK], m.t);
+        assert.equal(r.ok, false, JSON.stringify(m));
+        assert.match(r.error, /^Unlock your phone to /); assert.match(r.error, what);
       }
+      assert.match((await p.ask({ t: 'send', id: target, uuid: randomUUID(), text: ' /compact' })).error, /Commands are off/);
     }
-    assert.equal((await p.ask({ t: 'takeoverAll' })).error, UNLOCK);
-    assert.equal((await p.ask({ t: 'send', id: randomUUID(), uuid: randomUUID(), text: 'x' })).error, UNLOCK, 'nor sends to one nobody knows');
-    assert.deepEqual([sends.length, touched, JSON.stringify(prefs.get(id))], [n, [], row], 'nothing was sent, stopped or changed');
-    assert.equal(fs.existsSync(statePath(dir, id)), false);
-    assert.equal(readProviderState(dir, id).provider, 'claude');
-    // Unlocked again, it is theirs as before.
+    for (const path of ['health', 'rules/preview']) assert.equal((await fetch(`http://127.0.0.1:${port}/api/${path}?locked=1`)).status, 403, path);
+    // No process here, one of the desk's, or one that does not say: left alone. One with the phone's limits: his to stop.
+    for (const locked of [undefined, false, null]) {
+      if (locked !== undefined) engine.runtimes.set(id, idle(locked));
+      for (const t of ['interrupt', 'stop']) assert.equal((await p.ask({ t, id })).error, STOP, `${t}, ${locked}`);
+    }
+    assert.deepEqual([sends.length, touched.filter((x) => / /.test(x)), JSON.stringify(prefs.get(id))], [n, [], row], 'nothing was sent, stopped or changed');
+    engine.runtimes.set(id, idle(true));
+    for (const t of ['interrupt', 'stop']) assert.equal((await p.ask({ t, id })).ok, true, t);
+    assert.ok(touched.includes(`stop ${id}`) && touched.includes(`interrupt ${id}`));
+    engine.runtimes.delete(id);
+    // Unlocked again, all of it is his as before.
     assert.equal((await p.ask({ t: 'lock', on: false })).ok, true);
-    assert.equal((await p.ask({ t: 'send', id, uuid: randomUUID(), text: 'x' })).ok, true);
-    assert.equal(sends.at(-1)!.opts.launch.mode, null);
+    assert.equal((await p.ask({ t: 'mode', id, mode: 'manual' })).ok, true);
+    assert.equal(prefs.get(id)?.perm_mode, 'manual');
   });
 
-  await t.test('hears nothing of an unlocked chat, open on its page or not, and gets the list as it is once unlocked', async () => {
+  await t.test('hears the news of every chat, and gets the limits and health it was not told once unlocked', async () => {
     meta.set('boss', 'claude');
-    const free = await page(false), p = await page(true), watching = await page(false);
-    const work = randomUUID(), lights = randomUUID();
+    const free = await page(false), p = await page(true), work = randomUUID();
     assert.equal((await free.ask({ t: 'new', id: work, uuid: randomUUID(), text: 'Work' })).ok, true);
-    assert.equal((await p.ask({ t: 'new', id: lights, uuid: randomUUID(), text: 'Lights on' })).ok, true);
-    assert.equal((await watching.ask({ t: 'sub', id: work })).ok, true);
-    assert.equal((await watching.ask({ t: 'lock', on: true })).ok, true, 'locked with the chat still open on its page');
-    assert.equal((await p.ask({ t: 'sub', id: lights })).ok, true);
-    for (const x of [free, p, watching]) x.heard.length = 0;
-    const news = (id: string) => {
-      catalog.emit('session', id, { id, title: 'secret title' });
-      engine.emit('turn', id, { uuids: [randomUUID()], text: 'secret reply' });
-      engine.emit('notice', id, 'info', 'secret notice');
-      catalog.emit('conv', id, { append: [{ key: 'k', text: 'secret item' }] });
-      catalog.emit('conv', id, { reset: true });
-      engine.emit('overlay', id, { mid: 'm' }); engine.emit('accepted', id, 'u'); engine.emit('interactions', id, [{ requestId: 'q' }]); engine.emit('bg', id, []);
-    };
-    news(work); news(lights);
-    for (const x of [free, p, watching]) await x.ask({ t: 'unpeek', id: work }); // answered after everything sent before it
-    const of = (x: typeof p, id: string) => x.heard.filter((m) => m.id === id).map((m) => m.t);
-    assert.deepEqual(of(p, work), []);
-    assert.deepEqual(of(watching, work), [], 'nor one still subscribed to it');
-    assert.deepEqual(of(p, lights), ['session', 'turn', 'notice', 'items', 'reset', 'overlay', 'accepted', 'interactions', 'bg'], 'its own chat goes on as ever');
-    assert.deepEqual(of(watching, lights), ['session', 'turn', 'notice']);
-    assert.deepEqual(of(free, work), ['session', 'turn', 'notice'], 'an unlocked page hears it all');
+    assert.equal((await p.ask({ t: 'sub', id: work })).ok, true);
+    for (const x of [free, p]) x.heard.length = 0;
+    catalog.emit('session', work, { id: work, title: 'Work' });
+    engine.emit('turn', work, { uuids: [randomUUID()], text: 'Done' });
+    engine.emit('notice', work, 'info', 'A word');
+    catalog.emit('conv', work, { append: [{ key: 'k', text: 'An item' }] });
+    catalog.emit('conv', work, { reset: true });
+    engine.emit('overlay', work, { mid: 'm' }); engine.emit('accepted', work, 'u'); engine.emit('interactions', work, [{ requestId: 'q' }]); engine.emit('bg', work, []);
+    for (const x of [free, p]) await x.ask({ t: 'unpeek', id: work }); // answered after everything sent before it
+    const of = (x: typeof p) => x.heard.filter((m) => m.id === work).map((m) => m.t);
+    assert.deepEqual(of(p), ['session', 'turn', 'notice', 'items', 'reset', 'overlay', 'accepted', 'interactions', 'bg']);
+    assert.deepEqual(of(free), ['session', 'turn', 'notice'], 'a page that has another chat open hears only the outline');
+    assert.ok(!p.heard.some((m) => m.t === 'health' || m.t === 'policy'));
 
-    views.set(work, { id: work, title: 'Work, renamed meanwhile', provider: 'claude' });
     p.heard.length = 0;
     await p.ask({ t: 'lock', on: true });
-    assert.equal(p.heard.length, 0, 'still locked: no list');
+    assert.equal(p.heard.length, 0, 'still locked: nothing');
     await p.ask({ t: 'lock', on: false });
-    assert.deepEqual(p.heard[2], { t: 'sessions', sessions: [...views.values()] });
-    assert.deepEqual(p.heard.map((m) => m.t), ['lock', 'policy', 'sessions', 'health'], 'and the unlock, workers\' limits and system health it was not told');
+    assert.deepEqual(p.heard.map((m) => m.t), ['lock', 'policy', 'sessions', 'health']);
     await p.ask({ t: 'lock', on: false });
     assert.equal(p.heard.length, 4, 'only when it was locked');
-    engine.emit('turn', work, { uuids: [] });
-    await p.ask({ t: 'unpeek', id: work });
-    assert.equal(p.heard.at(-1)?.t, 'turn');
   });
 
-  await t.test('locked while a new chat waits for its background: that chat is not made, unlocked or otherwise', async () => {
+  await t.test('is told every chat from the first word when it connects locked, but no health and no limits', async () => {
+    const saved = new Map(views);
+    views.clear();
+    for (const title of ['Work', 'Lights']) { const id = randomUUID(); views.set(id, { id, title }); }
+    try {
+      const p = await connect('?locked=1'), hello = await waitFor(() => p.heard.find((m) => m.t === 'hello'));
+      assert.deepEqual([hello.locked, hello.sessions, hello.health, hello.workerPolicy], [true, [...views.values()], null, null]);
+    } finally { views.clear(); for (const [k, v] of saved) views.set(k, v); }
+  });
+
+  await t.test('locked while a new chat waits for its background: that chat is not made; sent again it runs locked without it', async () => {
     const flag = path.join(dir, 'asked'), cmd = path.join(dir, 'slow.mjs');
     // Names the background only once the test has locked the phone.
     fs.writeFileSync(cmd, `import fs from 'node:fs'; const f = ${JSON.stringify(flag)};
@@ -403,69 +455,74 @@ test('socket: the locked phone', async (t) => {
       assert.equal((await p.ask({ t: 'lock', on: true })).ok, true);
       fs.writeFileSync(`${flag}.go`, '');
       const r = await asked;
-      assert.deepEqual([r.ok, r.error], [false, 'Phone locked before this chat started. Send again to start a locked chat.']);
+      assert.deepEqual([r.ok, r.error], [false, 'Phone locked before this chat started. Send again to start it while locked.']);
       assert.equal(prefs.get(id), undefined, 'no row of any kind');
       assert.equal(sends.length, n);
-      // Sent again, as it says: a locked chat, without that background.
       assert.equal((await p.ask({ t: 'new', id, uuid: randomUUID(), text: 'Work', contextId: 'client:9' })).ok, true);
-      assert.deepEqual([prefs.get(id)?.perm_mode, prefs.get(id)?.context_id], ['locked', null]);
+      assert.deepEqual([prefs.get(id)?.perm_mode, prefs.get(id)?.context_id, sends.at(-1)!.opts.launch.mode], [null, null, 'locked']);
     } finally { config.contextCmd = []; fs.writeFileSync(`${flag}.go`, ''); }
   });
 
-  await t.test('locked while something waits its turn or reads the chat: it does not happen', async () => {
+  await t.test('locked while something waits its turn: a change does not happen, a message runs locked', async () => {
     const p = await page(false), id = randomUUID();
     assert.equal((await p.ask({ t: 'new', id, uuid: randomUUID(), text: 'Work' })).ok, true);
     const row = JSON.stringify(prefs.get(id)), n = sends.length;
     touched.length = 0;
     let release!: () => void;
-    const lockWhile = async (msgs: object[]) => {
-      const asked = msgs.map((m) => p.ask({ id, uuid: randomUUID(), ...m }));
-      assert.equal((await p.ask({ t: 'lock', on: true })).ok, true); // handled after them: the socket keeps its order
-      release();
-      return Promise.all(asked);
-    };
     gateHeld = new Promise((r) => { release = r; });
     try {
-      for (const r of await lockWhile([{ t: 'send', text: 'x' }, { t: 'new', text: 'x' }, { t: 'stop' }, { t: 'mode', mode: 'manual' }, { t: 'mode', mode: 'plan' }, { t: 'model', model: 'opus' }, { t: 'effort', effort: 'low' }, { t: 'retryClaude' }]))
-        assert.deepEqual([r.ok, r.error], [false, UNLOCK]);
+      const changes = [{ t: 'stop' }, { t: 'mode', mode: 'manual' }, { t: 'mode', mode: 'plan' }, { t: 'model', model: 'opus' }, { t: 'effort', effort: 'low' }, { t: 'retryClaude' }].map((m) => p.ask({ id, ...m }));
+      const command = p.ask({ t: 'send', id, uuid: randomUUID(), text: '/compact' }), said = p.ask({ t: 'send', id, uuid: randomUUID(), text: 'x' });
+      assert.equal((await p.ask({ t: 'lock', on: true })).ok, true); // handled after them: the socket keeps its order
+      release();
+      for (const r of await Promise.all(changes)) assert.match(r.error, /^Unlock your phone to /);
+      assert.match((await command).error, /Commands are off/);
+      assert.equal((await said).ok, true);
+      assert.deepEqual([touched.filter((x) => x !== id), JSON.stringify({ ...prefs.get(id), seen_at: 0 })], [[], JSON.stringify({ ...JSON.parse(row), seen_at: 0 })], 'nothing stopped or changed');
+      assert.deepEqual([sends.length, sends.at(-1)!.opts.launch.mode], [n + 1, 'locked']);
     } finally { gateHeld = null; }
-    // A page of the conversation, still being read when the phone locks, is not handed over.
-    await p.ask({ t: 'lock', on: false });
-    const conv = catalog.conv, held = new Promise<void>((r) => { release = r; });
-    catalog.conv = async () => { await held; return { list: [{ key: 'k', text: 'secret' }], has: () => false } as any; };
-    try { for (const r of await lockWhile([{ t: 'sub' }, { t: 'more', before: 1 }])) assert.deepEqual([r.ok, r.error, r.items], [false, UNLOCK, undefined]); }
-    finally { catalog.conv = conv; }
-    assert.deepEqual([sends.length, touched.filter((x) => x !== id), JSON.stringify(prefs.get(id))], [n, [], row], 'nothing sent or changed');
   });
 
-  await t.test('locked while the chat\'s process starts: the message never reaches it', async () => {
+  await t.test('locked or unlocked while the chat\'s process starts, or while the message is on its way there: it never reaches it', async () => {
     const real = new Engine(new Registry()), wrote: any[] = [], stub = engine.send;
     let release!: () => void, starting = false;
-    const held = new Promise<void>((r) => { release = r; });
     const acks = new Map<string, (ok: boolean) => void>();
-    const rt: any = { state: 'running', conn: { write: (l: string) => { const m = JSON.parse(l); wrote.push(m); queueMicrotask(() => acks.get(m.cid)?.(true)); } }, userCids: new Set(), acks };
-    real.start = async () => { starting = true; await held; return rt; }; // the real one starts a systemd unit
+    const rt: any = { ...idle(false), conn: { write: (l: string) => { const m = JSON.parse(l); wrote.push(m); queueMicrotask(() => acks.get(m.cid)?.(true)); } }, acks };
+    real.start = async (id, opts) => { starting = true; await new Promise<void>((r) => { release = r; }); rt.id = id; rt.locked = opts.launch?.mode === 'locked'; engine.runtimes.set(id, rt); return rt; }; // the real one starts a systemd unit
     engine.send = (...a: any[]) => (real.send as any)(...a);
     try {
+      for (const locked of [false, true]) {
+        const p = await page(locked), id = randomUUID();
+        starting = false;
+        const asked = p.ask({ t: 'new', id, uuid: randomUUID(), text: 'Work' });
+        await waitFor(() => starting);
+        assert.equal((await p.ask({ t: 'lock', on: !locked })).ok, true);
+        release();
+        const r = await asked;
+        assert.deepEqual([r.ok, r.error, wrote.length, rt.userCids.size], [false, 'Phone lock state changed before this message was sent. Send again.', 0, 0]);
+        assert.equal(rt.locked, locked, 'it runs the way it was started');
+        // The phone as it was, the same send goes through: the stand-in does take messages.
+        await p.ask({ t: 'lock', on: locked });
+        real.runtimes.set(id, rt);
+        const uuid = randomUUID();
+        const again = await p.ask({ t: 'send', id, uuid, text: 'Work' });
+        assert.equal(again.ok, true, again.error);
+        assert.deepEqual(wrote.splice(0).map((m) => m.cid), [uuid]);
+        engine.runtimes.delete(id); rt.userCids.clear();
+      }
+      // Another process took over under the message: also refused at the last moment.
       const p = await page(false), id = randomUUID();
-      const asked = p.ask({ t: 'new', id, uuid: randomUUID(), text: 'Work' });
-      await waitFor(() => starting);
-      assert.equal((await p.ask({ t: 'lock', on: true })).ok, true);
-      release();
-      const r = await asked;
-      assert.deepEqual([r.ok, r.error, wrote.length, rt.userCids.size], [false, UNLOCK, 0, 0]);
-      // Unlocked, the same send goes through: the stand-in does take messages.
-      await p.ask({ t: 'lock', on: false });
-      const uuid = randomUUID();
-      assert.equal((await p.ask({ t: 'send', id, uuid, text: 'Work' })).ok, true);
-      assert.deepEqual(wrote.map((m) => m.cid), [uuid]);
+      real.start = async (sid) => { const other = { ...rt, locked: true }; engine.runtimes.set(sid, other); return other; };
+      const r = await p.ask({ t: 'new', id, uuid: randomUUID(), text: 'Work' });
+      assert.deepEqual([r.ok, r.error, wrote.length], [false, 'Chat runtime lock state changed. Send again.', 0]);
+      engine.runtimes.delete(id);
     } finally { engine.send = stub; }
   });
 
-  await t.test('locked during the last of "take over all": the titles it skipped are not told', async () => {
+  await t.test('locked during the last of "take over all": it says so instead of what it did', async () => {
     const p = await page(false), saved = new Map(views), take = own.takeover;
     views.clear();
-    for (const [title, status] of [['Secret busy chat', 'busy'], ['Secret last chat', 'idle']]) { const id = randomUUID(); views.set(id, { id, title, status, where: 'terminal', cwd: dir, bgTasks: 0 }); }
+    for (const [title, status] of [['Busy chat', 'busy'], ['Last chat', 'idle']]) { const id = randomUUID(); views.set(id, { id, title, status, where: 'terminal', cwd: dir, bgTasks: 0 }); }
     let release!: () => void, waiting = false;
     const held = new Promise<void>((r) => { release = r; });
     own.takeover = async () => { waiting = true; await held; throw new Error('did not exit'); };
@@ -475,50 +532,67 @@ test('socket: the locked phone', async (t) => {
       await p.ask({ t: 'lock', on: true });
       release();
       const r = await asked;
-      assert.deepEqual([r.ok, r.error, r.skipped, r.taken], [false, UNLOCK, undefined, undefined]);
-      assert.doesNotMatch(JSON.stringify([r, p.heard.filter((m) => m.t !== 'hello')]), /Secret/);
+      assert.deepEqual([r.ok, r.error, r.skipped, r.taken], [false, 'Unlock your phone to take over chats.', undefined, undefined]);
     } finally { own.takeover = take; views.clear(); for (const [k, v] of saved) views.set(k, v); }
   });
 
-  await t.test('is told only its own chats from the first word when it connects locked, and all of them once unlocked', async () => {
-    const free = await page(false), saved = new Map(views), work = randomUUID(), lights = randomUUID();
-    assert.equal((await free.ask({ t: 'new', id: work, uuid: randomUUID(), text: 'Work', mode: 'manual' })).ok, true);
-    assert.equal((await free.ask({ t: 'new', id: lights, uuid: randomUUID(), text: 'Lights on', mode: 'locked' })).ok, true);
-    views.clear();
-    for (const [id, title] of [[work, 'Secret work'], [lights, 'Lights'], [randomUUID(), 'Secret terminal']]) views.set(id, { id, title });
-    try {
-      const p = await connect('?locked=1');
-      const hello = await waitFor(() => p.heard.find((m) => m.t === 'hello'));
-      assert.deepEqual(hello.sessions.map((s: any) => s.id), [lights]);
-      assert.doesNotMatch(JSON.stringify(p.heard), /Secret/);
-      assert.equal((await p.ask({ t: 'send', id: work, uuid: randomUUID(), text: 'x' })).error, UNLOCK, 'locked before it says a word');
-      assert.equal((await p.ask({ t: 'lock', on: false })).ok, true);
-      assert.deepEqual(p.heard.at(-2), { t: 'sessions', sessions: [...views.values()] });
-      assert.equal(p.heard.at(-1).t, 'health');
-      // The phone app's page always connects this way (web/src/store.ts). It locks before its first word: still nothing.
-      const late = await connect('?locked=1');
-      assert.equal((await late.ask({ t: 'lock', on: true })).ok, true);
-      assert.deepEqual(late.heard.map((m) => [m.t, m.sessions.map((s: any) => s.id)]), [['hello', [lights]]]);
-      assert.equal((await late.ask({ t: 'sub', id: work })).error, UNLOCK);
-      // Or it is unlocked: it says so and opens its chat and the drawer in one go, not waiting for an answer.
-      const mine = await connect('?locked=1');
-      const [un, opened, drawer] = await Promise.all([mine.ask({ t: 'lock', on: false }), mine.ask({ t: 'sub', id: work }), mine.ask({ t: 'peek', id: lights })]);
-      assert.deepEqual([un.ok, opened.ok, drawer.ok], [true, true, true], opened.error);
-      assert.deepEqual(mine.heard.map((m) => [m.t, m.sessions?.length]), [['hello', 1], ['lock', undefined], ['policy', undefined], ['sessions', 3], ['health', undefined]], 'the short list first, the whole one after it');
-      const desk = await connect(); // any other page: everything, as before
-      assert.equal((await waitFor(() => desk.heard.find((m) => m.t === 'hello'))).sessions.length, 3);
-    } finally { views.clear(); for (const [k, v] of saved) views.set(k, v); }
+  await t.test('a process at work is never swapped, either way or when it does not say how it runs', async () => {
+    const free = await page(false), p = await page(true), id = randomUUID();
+    assert.equal((await free.ask({ t: 'new', id, uuid: randomUUID(), text: 'Work' })).ok, true);
+    touched.length = 0;
+    const n = sends.length, send = (x: typeof p) => x.ask({ t: 'send', id, uuid: randomUUID(), text: 'x' });
+    const busy = [{ turn: true }, { inFlight: 1 }, { userCids: new Set(['u']) }, { conn: null }];
+    for (const [x, was] of [[p, false], [free, true], [p, null], [free, null]] as const) {
+      for (const at of busy) {
+        engine.runtimes.set(id, { ...idle(was), ...at });
+        assert.equal((await send(x)).error, 'That chat is busy right now. Wait for the current reply to finish and send again.', `${was} ${Object.keys(at)}`);
+      }
+      engine.runtimes.set(id, { ...idle(was), bgTasks: [{ task_id: 't' }] });
+      assert.match((await send(x)).error, /background tasks running/);
+    }
+    assert.deepEqual([touched.filter((x) => x.startsWith('stop')), sends.length], [[], n]);
+    // The same way round, a message joins the running turn as ever.
+    for (const [x, was] of [[p, true], [free, false]] as const) { engine.runtimes.set(id, { ...idle(was), turn: true, inFlight: 1 }); assert.equal((await send(x)).ok, true); }
+    // At rest, it makes way: stopped first, then started as the message needs. Claude is told when the limits are gone.
+    for (const [x, was, told] of [[p, false, false], [free, true, true], [p, null, false], [free, null, false]] as const) {
+      engine.runtimes.set(id, idle(was)); touched.length = 0;
+      assert.equal((await send(x)).ok, true);
+      assert.deepEqual(touched.filter((y) => y.startsWith('stop')), [`stop ${id}`]);
+      assert.equal(sends.at(-1)!.opts.launch.mode, x === p ? 'locked' : null);
+      assert.equal(/The phone is now unlocked; full tools are available again\./.test((await sends.at(-1)!.opts.extra()).note ?? ''), told);
+    }
   });
 
-  await t.test('and a locked chat stays locked: no branch from the phone, no mode, no terminal, locked or not', async () => {
+  await t.test('a chat Codex runs until the limit resets does not answer the locked phone, since Codex has no such limits', async () => {
     const p = await page(true), id = randomUUID();
-    assert.equal((await p.ask({ t: 'new', id, uuid: randomUUID(), text: 'Lights on' })).ok, true);
-    assert.equal((await p.ask({ t: 'branch', id, newId: randomUUID() })).error, 'Unlock your phone to branch a chat.');
-    for (const on of [true, false]) {
-      await p.ask({ t: 'lock', on });
-      assert.match((await p.ask({ t: 'mode', id, mode: 'bypassPermissions' })).error, /keeps its limits/);
-      assert.match((await p.ask({ t: 'terminal', id })).error, /stays here/);
-    }
+    prefs.set(id, { created_by: 'ui', cwd: dir });
+    fs.mkdirSync(path.dirname(statePath(dir, id)), { recursive: true });
+    fs.writeFileSync(statePath(dir, id), JSON.stringify({ provider: 'codex', retryAt: Date.now() + 60_000 }));
+    engine.runtimes.set(id, idle(false)); touched.length = 0;
+    assert.match((await p.ask({ t: 'send', id, uuid: randomUUID(), text: 'x' })).error, /^Codex runs this chat until Claude's limit resets/);
+    assert.deepEqual(touched.filter((x) => x.startsWith('stop')), [], 'its process is left as it is');
+    fs.writeFileSync(statePath(dir, id), JSON.stringify({ provider: 'codex', retryAt: 1 }));
+    assert.equal((await p.ask({ t: 'send', id, uuid: randomUUID(), text: 'x' })).ok, true, 'Claude is due to be tried again');
+    engine.runtimes.delete(id);
+  });
+
+  await t.test('a chat stored as locked from before is an ordinary one: the first unlocked message says so for good', async () => {
+    const free = await page(false), p = await page(true), id = randomUUID();
+    prefs.set(id, { created_by: 'ui', cwd: dir, perm_mode: 'locked' });
+    assert.equal((await p.ask({ t: 'send', id, uuid: randomUUID(), text: 'x' })).ok, true);
+    assert.equal((await free.ask({ t: 'terminal', id })).ok, true);
+    assert.equal((await free.ask({ t: 'mode', id, mode: 'locked' })).ok, false, 'no chat is put in that mode by hand');
     assert.equal(prefs.get(id)?.perm_mode, 'locked');
+    assert.equal((await free.ask({ t: 'send', id, uuid: randomUUID(), text: '/compact' })).ok, true, 'commands work');
+    assert.deepEqual([prefs.get(id)?.perm_mode, sends.at(-1)!.opts.launch.mode], [null, null]);
+    assert.equal((await free.ask({ t: 'mode', id, mode: 'acceptEdits' })).ok, true);
+    assert.equal(prefs.get(id)?.perm_mode, 'acceptEdits');
+    // While its last process still has the limits, a mode is kept for the next one and never given to this one.
+    let asked = 0; (engine as any).control = async () => { asked++; };
+    engine.runtimes.set(id, idle(true));
+    assert.equal((await free.ask({ t: 'mode', id, mode: 'manual' })).ok, true);
+    assert.match((await free.ask({ t: 'mode', id, mode: 'plan' })).error, /last answered your locked phone/);
+    assert.deepEqual([prefs.get(id)?.perm_mode, asked], ['manual', 0]);
+    engine.runtimes.delete(id);
   });
 });

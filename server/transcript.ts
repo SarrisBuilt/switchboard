@@ -476,7 +476,10 @@ export class Conversation {
         if (a?.type !== 'queued_command') return [];
         const { text } = textOf(a.prompt); // plain text, or content blocks for a message that came in over stream-json
         if (!text) return [];
+        // Written by Claude Code or another session, not by them: as for a message of its own (case 'user').
+        if (a.isMeta && a.origin?.kind !== 'peer') return [];
         this.queued.add(key);
+        if (a.isMeta) return [{ key, k: 'note', note: 'peer', at, text: clip(stripReminders(text), 4000) }];
         if (a.commandMode === 'task-notification') return [{ key, k: 'note', note: 'task', at, text: tag(text, 'summary') || 'Background task update' }];
         const c = classifyUserText(text);
         if (c.k === 'user') {
@@ -544,7 +547,7 @@ export class MetaAcc {
       const { text } = textOf(e.message?.content);
       const c = text ? classifyUserText(text) : null;
       if (c?.k === 'user') prompt = c.text || (c.files?.map((f) => f.name).join(', ') ?? '');
-    } else if (e.type === 'attachment' && e.attachment?.type === 'queued_command' && e.attachment.commandMode === 'prompt') {
+    } else if (e.type === 'attachment' && e.attachment?.type === 'queued_command' && e.attachment.commandMode === 'prompt' && !e.attachment.isMeta) {
       const c = classifyUserText(textOf(e.attachment.prompt).text);
       if (c.k === 'user') prompt = c.text || (c.files?.map((f) => f.name).join(', ') ?? '');
     }

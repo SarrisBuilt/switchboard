@@ -12,8 +12,8 @@ const LABEL = 'flex min-w-0 flex-col gap-0.5 text-[11px] text-mute';
 const BTN = 'rounded-md border border-line px-2 py-1 text-xs hover:bg-sunk disabled:opacity-40';
 const SAVE_TIMEOUT_MS = 15_000;
 
-export function SetupsPanel({ onClose }: { onClose: () => void }) {
-  const boss = useStore((s) => s.boss);
+/** `boss`: who a new setup is for, until picked otherwise. */
+export function SetupsPanel({ boss, onClose }: { boss: Setup['boss']; onClose: () => void }) {
   const all = useStore((s) => s.setups);
   const fams = useStore((s) => s.gemini);
   const router = useStore((s) => s.router);
@@ -118,7 +118,7 @@ export function SetupsPanel({ onClose }: { onClose: () => void }) {
         <span role="status" className="mr-auto text-[11px] text-mute">{saving ? 'Saving…' : dirty ? 'Unsaved changes' : ''}</span>
         {dirty && !saving && <button type="button" onClick={() => { setConfirmDiscard(false); setEdit(initial); }} className={BTN} title="Put the form back to how it was opened">Discard</button>}
         <button type="button" onClick={() => { if (saving) cancelInFlightSave('Save cancelled. Your changes are still here.'); else if (mayLeave()) toList(); }} className={BTN}>{saving ? 'Cancel save' : 'Cancel'}</button>
-        <button type="submit" disabled={saving || (edit.id ? !dirty : !edit.name?.trim())} className="rounded-md bg-accent px-3 py-1 text-xs font-bold text-white disabled:opacity-40 dark:text-black">Save</button>
+        <button type="submit" disabled={saving || (edit.id ? !dirty : !edit.name?.trim())} className="go rounded-md px-3 py-1 text-xs font-bold disabled:opacity-40">Save</button>
       </div>
       </form>
     </Modal>

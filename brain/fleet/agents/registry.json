@@ -1,0 +1,39 @@
+{
+  "version": 1,
+  "updated": "2026-12-28",
+  "comment": "The agents the policy can route by name. Each needs a unique name, a stage that model-policy.json defines, and a fleet listed under its fleets (without one, the lower-cased platform is used). The two rows below are examples: rename or replace them. platforms, areas, label, area and description are for people and for your own tools; the resolver does not check them.",
+  "platforms": [
+    "CORE",
+    "CODE",
+    "RESEARCH"
+  ],
+  "areas": {
+    "correctness": "Correctness",
+    "security": "Security",
+    "performance": "Performance",
+    "architecture": "Architecture",
+    "risk": "Risk",
+    "evidence": "Evidence",
+    "general": "General"
+  },
+  "agents": [
+    {
+      "name": "code-reviewer",
+      "platform": "CODE",
+      "fleet": "core",
+      "stage": "specialist",
+      "label": "Code reviewer",
+      "area": "correctness",
+      "description": "Example: reads one change through one lens (correctness, security or performance) and reports findings with file and line."
+    },
+    {
+      "name": "research-verifier",
+      "platform": "RESEARCH",
+      "fleet": "core",
+      "stage": "verifier",
+      "label": "Research verifier",
+      "area": "evidence",
+      "description": "Example: tries to refute each selected finding against its primary source before it reaches the reporter."
+    }
+  ]
+}

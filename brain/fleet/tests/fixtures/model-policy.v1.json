@@ -1,0 +1,157 @@
+{
+  "version": 1,
+  "updated": "2026-09-23",
+  "comment": "Test fixture for fleet/lib/resolve-policy.mjs: a frozen, generic policy or registry. Edits to the shipped policy never change it.",
+  "stages": {
+    "orchestrator": {
+      "model": "claude-opus-5",
+      "alias": "opus",
+      "effort": "high",
+      "temperature": null
+    },
+    "strategist": {
+      "provider": "codex",
+      "model": "gpt-6-astra",
+      "alias": null,
+      "effort": "xhigh",
+      "temperature": null,
+      "session_fallback": "executor",
+      "relay": {
+        "model": "claude-sonnet-5",
+        "alias": "sonnet",
+        "effort": "low"
+      },
+      "claude_fallback": {
+        "model": "claude-opus-5",
+        "alias": "opus",
+        "effort": "max"
+      }
+    },
+    "specialist": {
+      "provider": "codex",
+      "model": "gpt-6-astra",
+      "alias": null,
+      "effort": "xhigh",
+      "temperature": null,
+      "session_fallback": "executor",
+      "relay": {
+        "model": "claude-sonnet-5",
+        "alias": "sonnet",
+        "effort": "low"
+      },
+      "claude_fallback": {
+        "model": "claude-opus-5",
+        "alias": "opus",
+        "effort": "xhigh"
+      }
+    },
+    "triage": {
+      "provider": "codex",
+      "model": "gpt-6-astra",
+      "alias": null,
+      "effort": "xhigh",
+      "temperature": null,
+      "session_fallback": "executor",
+      "relay": {
+        "model": "claude-sonnet-5",
+        "alias": "sonnet",
+        "effort": "low"
+      },
+      "claude_fallback": {
+        "model": "claude-opus-5",
+        "alias": "opus",
+        "effort": "high"
+      }
+    },
+    "verifier": {
+      "model": "claude-opus-5",
+      "alias": "opus",
+      "effort": "max",
+      "temperature": null
+    },
+    "reporter": {
+      "model": "claude-opus-5",
+      "alias": "opus",
+      "effort": "high",
+      "temperature": null
+    },
+    "executor": {
+      "model": "claude-opus-5",
+      "alias": "opus",
+      "effort": "high",
+      "temperature": null
+    },
+    "smoke": {
+      "model": "claude-haiku-4-5",
+      "alias": "haiku",
+      "effort": "low",
+      "temperature": null
+    }
+  },
+  "mechanical": {
+    "locator": {
+      "model": "claude-haiku-4-5",
+      "alias": "haiku",
+      "effort": "low"
+    },
+    "classifier": {
+      "model": "claude-haiku-4-5",
+      "alias": "haiku",
+      "effort": "low"
+    },
+    "extractor": {
+      "model": "claude-sonnet-5",
+      "alias": "sonnet",
+      "effort": "medium"
+    }
+  },
+  "providers": {
+    "claude": {
+      "surface": "Claude Code: headless sessions, subagents, and workflow scripts."
+    },
+    "codex": {
+      "surface": "An MCP bridge that runs the Codex CLI (codex_run). A codex stage is reached through a Claude relay subagent.",
+      "sandbox": "workspace-write",
+      "timeout_seconds": 3600,
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "quota": "Check the plan window before a run. Past the operator's limit, run the Claude twins for every codex stage; inside a run, a relay that replies ESCALATE is re-run as its twin."
+    },
+    "gemini": {
+      "surface": "No models table on purpose: without one, Gemini cannot hold a stage."
+    },
+    "kling": {
+      "surface": "No models table on purpose: without one, this engine is unavailable."
+    }
+  },
+  "cadences": {
+    "weekly": "orchestrator",
+    "monthly": "orchestrator",
+    "quarterly": "reporter",
+    "curator": "reporter",
+    "executor": "executor",
+    "research": "specialist",
+    "build": "executor",
+    "deep-audit": "specialist",
+    "build-alpha": "specialist",
+    "build-gamma": "specialist",
+    "build-beta": "specialist",
+    "specialist": "orchestrator",
+    "smoke": "smoke"
+  },
+  "constraints": {
+    "temperature": "Sampling parameters (temperature, top_p, top_k) are not a knob on the Claude 5 family: the API rejects them. null here means the API default. Effort is the knob.",
+    "effortSurfaces": "Direct API: output_config.effort. Claude Code CLI: --effort. Subagent definitions (.claude/agents/*.md): frontmatter. Levels: low | medium | high | xhigh | max.",
+    "aliasNote": "Alias values are Claude Code shorthands for a model family. Use the full model id in API code and anywhere the exact version matters; use the alias only where a tool restricts input to aliases.",
+    "codexStages": "A stage on codex cannot host a session, because a session needs Claude Code's own tools: the runner uses that stage's session_fallback instead. Inside a run a codex stage is reached through a Claude relay subagent (relay) and has a native Claude twin (claude_fallback) for a used-up quota or an ESCALATE reply.",
+    "stageProviders": "claude and codex hold the text stages. The orchestrator and executor stay on Claude."
+  },
+  "hierarchy": {
+    "boss": "orchestrator",
+    "rule": "Claude Opus is the default boss: it orchestrates, verifies, composes, executes, and has the final say. Codex gpt-6-astra holds the thinking stages (strategist, specialists, triage) and reports back. Codex never orchestrates, verifies, composes external-facing text, executes a change, or decides what ships."
+  }
+}

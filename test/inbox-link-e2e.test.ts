@@ -11,6 +11,16 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 
+/** What the phone answers when it is asked about itself (Controls.java): about what was asked, in its own words. */
+const APPS = ['Spotify', 'Maps'];
+const CONTROLS: Record<string, (a: any) => { err?: string; unknown?: boolean; data?: unknown }> = {
+  status: () => ({ data: wire.answers.status }),
+  setting: ({ key, value }) => ({ data: { setting: key, value, confirmed: key === 'flashlight' ? null : true, detail: `${key} is ${value}.` } }),
+  navigate: ({ destination, mode }) => ({ data: { ...wire.answers.navigate, mode, destination, note: `Started ${mode} navigation to ${destination} in Google Maps.` } }),
+  open_app: ({ name }) => { const app = APPS.find((x) => x.toLowerCase() === name.toLowerCase()); return app ? { data: { ...wire.answers.open_app, app, note: `Opened ${app}.` } } : { err: `No installed app matching "${name}".` }; },
+  notifications: ({ limit }) => ({ data: { listening: true, items: wire.answers.notifications.items.slice(0, limit) } }),
+};
+
 const port = await new Promise<number>((done) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as net.AddressInfo).port; s.close(() => done(p)); }); });
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-link-e2e-'));
 const PUB = 'chat.example.com', LOCAL = `http://127.0.0.1:${port}`;
@@ -83,7 +93,8 @@ function pocket(caps: string | null = wire.capsValue) {
   type Ask = { op: string; kind: string; args: any; ttlMs: number };
   const sent: { kind: string; to: string; text: string }[] = [], asks: Ask[] = [], expired: Ask[] = [];
   const ledger = new Map<string, { fp: string; err: string | null; unknown: boolean } | { fp: string; pending: true }>(); // on the phone's disk: outlives the app
-  const me = { instance: wire.phone as string, contacts: true, mute: false, slow: 0, sms: { err: null as string | null, unknown: false } };
+  const me = { instance: wire.phone as string, contacts: true, mute: false, slow: 0, sms: { err: null as string | null, unknown: false }, call: { err: null as string | null, unknown: false },
+    control: { ...CONTROLS } };
   let on = true, polling: http.ClientRequest | null = null;
   const once = (a: Ask, kind: string, to: string, how: { err: string | null; unknown: boolean }) => {
     const fp = JSON.stringify([kind, to, a.args.text]), old = ledger.get(a.op);
@@ -102,7 +113,9 @@ function pocket(caps: string | null = wire.capsValue) {
     if (a.kind === 'here') return {};
     if (a.kind === 'messages') return { data: { ...list, phone: me.instance } };
     if (a.kind === 'contacts') return me.contacts ? { data: wire.answers.contacts } : { err: 'Contacts access is off. Open the phone app and allow it.' };
+    if (a.kind in me.control) return me.control[a.kind](a.args);
     if (a.kind === 'sms') return once(a, 'sms', a.args.number, me.sms);
+    if (a.kind === 'call') return once(a, 'call', a.args.number, me.call);
     if (a.kind !== 'reply') return { err: 'The phone takes only text reads over the link.' };
     const stale = a.args.phone !== me.instance;
     if (stale && !ledger.has(a.op)) return { err: 'That message is from an earlier app session. Read the messages again.' };
@@ -135,15 +148,17 @@ function pocket(caps: string | null = wire.capsValue) {
 }
 const link = async (caps?: string | null) => { phone = pocket(caps); await phone.up(); return phone; };
 
+const CONTROL_ROUTES = ['status', 'setting', 'navigate', 'open', 'notifications'];
+
 test('who may use which door', async () => {
   const p = await link();
   const refused = async (what: string, want: number, r: Promise<Reply>) => assert.equal((await r).status, want, what);
   // The messages are for this computer only, whoever is signed in.
   await refused('the list from outside', 403, ask('GET', '/api/inbox', signedIn));
-  for (const route of ['refresh', 'contacts', 'reply', 'send']) await refused(`${route} from outside`, 403, ask('POST', `/api/inbox/${route}`, signedIn, {}));
+  for (const route of ['refresh', 'contacts', 'reply', 'send', 'call', ...CONTROL_ROUTES]) await refused(`${route} from outside`, 403, ask('POST', `/api/inbox/${route}`, signedIn, {}));
   await refused('refresh from outside, not signed in', 401, ask('POST', '/api/inbox/refresh', { host: PUB, origin: `https://${PUB}` }, {}));
   // Another page on this computer may not either.
-  for (const route of ['refresh', 'send', 'reply', 'contacts']) {
+  for (const route of ['refresh', 'send', 'reply', 'contacts', 'call', ...CONTROL_ROUTES]) {
     for (const origin of ['http://localhost:9999', `https://${PUB}`, 'null']) await refused(`${route} from ${origin}`, 403, ask('POST', `/api/inbox/${route}`, { origin }, {}));
     await refused(`${route} with no origin`, 403, ask('POST', `/api/inbox/${route}`, {}, {}));
   }
@@ -173,7 +188,7 @@ test('app closed: read the messages, answer one, and after the app restarts its 
   const p = await link();
   const id = `${wire.phone}.m1`;
   const list = await command(['messages']);
-  is(list, 0, /^open=false link=true caps=8\n/);
+  is(list, 0, new RegExp(`^open=false link=true caps=${wire.capsValue.split(',').length}\\n`));
   assert.ok(list.out.includes(`[${id}] WhatsApp, Sample Contact`) && list.out.includes('Where are you?'));
   is(await command(['reply', id], ' On my way \n'), 0, /^HANDED to Sample Contact on WhatsApp$/);
   assert.deepEqual(p.sent, [{ kind: 'reply', to: id, text: 'On my way' }]);
@@ -225,14 +240,14 @@ test('app closed: look Mom up, text her, a text that went out in part, and Whats
   assert.deepEqual(p.kinds(), ['contacts', 'sms', 'sms', 'sms', 'here']);
 });
 
-test('app closed: a phone that may not read contacts says so; a call still needs the app', async () => {
+test('app closed: a phone that may not read contacts says so', async () => {
   const p = await link();
   p.me.contacts = false;
   is(await command(['contacts', 'Mom']), 2, /^REFUSED: Contacts access is off\. Open the phone app and allow it\./);
   p.me.contacts = true;
   await command(['contacts', 'Mom']);
-  is(await command(['call', MOM]), 2, /^REFUSED to Mom on Phone call: .*not open on the phone/);
-  assert.deepEqual(p.kinds(), ['contacts', 'contacts']);
+  is(await command(['call', MOM]), 0, /^HANDED to Mom on Phone call$/);
+  assert.deepEqual(p.kinds(), ['contacts', 'contacts', 'call']);
 });
 
 test('an older app on the link, app closed: refused cleanly, and nothing it does not know is queued for it', async () => {
@@ -254,6 +269,64 @@ test('an older app on the link, app closed: refused cleanly, and nothing it does
   assert.equal(fs.existsSync(waFile), false);
   is(await command(['agenda']), 0, /^HANDED$/);
   assert.deepEqual(p.kinds(), ['agenda'], 'what it knew still works');
+});
+
+test('app closed: call Mom, once; a no, an unclear answer and no answer each say so', async () => {
+  const p = await link(), page = {}, asked: any[] = [];
+  is(await command(['call', MOM]), 2, /^REFUSED: Only numbers from a contacts lookup in the last hour can be called/);
+  await command(['contacts', 'Mom']);
+  is(await command(['call', MOM]), 0, /^HANDED to Mom on Phone call$/);
+  // Delivered again: its own outcome, and no second call.
+  assert.deepEqual(p.handle(p.asks.at(-1)!), { err: null, unknown: false });
+  assert.equal(p.sent.length, 1);
+  // With the app open too, none of it is tried through the page.
+  inbox.fromPhone(page, (m) => { asked.push(m); return true; }, wire.answers.messages.valid);
+  p.me.call = { err: 'The phone would not start the call.', unknown: false };
+  is(await command(['call', MOM]), 2, /^REFUSED to Mom on Phone call: The phone would not start the call/);
+  p.me.call = { err: 'The app restarted.', unknown: true };
+  is(await command(['call', MOM]), 3, /^UNKNOWN to Mom/);
+  p.me.mute = true;
+  inbox.setTimeoutsForTest({ quick: 150 });
+  is(await command(['call', MOM]), 3, /^UNKNOWN to Mom on Phone call: The phone did not answer in time\. The call may have started/);
+  assert.deepEqual([p.kinds(), asked], [['contacts', 'call', 'call', 'call', 'call'], []], 'each asked once');
+});
+
+/** One of the phone's own controls, as a tool of the owner's would ask for it. */
+const control = async (route: string, body: object = {}) => { const r = await ask('POST', `/api/inbox/${route}`, { origin: LOCAL }, body); return r.status === 200 ? r.body : { outcome: 'error', why: r.body.error }; };
+
+test('app closed: the phone itself. What was asked reaches it once; an answer that is not whole, or not what was asked, is never "handed"', async () => {
+  const p = await link(), last = () => [p.asks.at(-1)!.kind, p.asks.at(-1)!.args];
+  assert.deepEqual((await control('status')).data, wire.answers.status);
+  assert.equal((await control('setting', { key: 'media_volume', value: 40 })).outcome, 'handed');
+  assert.deepEqual(last(), ['setting', { key: 'media_volume', value: '40' }]);
+  assert.equal((await control('navigate', { destination: ' Penn Station ' })).outcome, 'handed');
+  assert.deepEqual(last(), ['navigate', { destination: 'Penn Station', mode: 'driving' }]);
+  assert.equal((await control('open', { name: 'maps' })).outcome, 'handed');
+  assert.match((await control('open', { name: 'google maps' })).why, /No installed app matching/);
+  assert.deepEqual((await control('notifications', { limit: 1 })).items.map((n: any) => n.app), ['Gmail']);
+  const asked = p.asks.length;
+  for (const [route, body, why] of [['setting', { key: 'wifi', value: 'on' }, /Not a phone setting/], ['setting', { key: 'brightness', value: 101 }, /0 to 100/], ['navigate', { destination: 'home', mode: 'flying' }, /Travel mode/],
+    ['navigate', {}, /No destination/], ['open', { name: 'x'.repeat(81) }, /too long/], ['notifications', { limit: 26 }, /1 to 25/]] as const) assert.match((await control(route, body)).why, why);
+  assert.equal(p.asks.length, asked, 'refused here: the phone hears nothing');
+  const half = { setting: ['setting', { key: 'dnd', value: 'on' }], navigate: ['navigate', { destination: 'home' }], open_app: ['open', { name: 'Maps' }], status: ['status', {}], notifications: ['notifications', {}] } as const;
+  for (const [kind, [route, body]] of Object.entries(half)) {
+    p.me.control[kind] = () => ({ data: {} });
+    const r = await control(route, body);
+    assert.deepEqual([r.outcome, /incomplete .* reply/.test(r.why)], ['unknown', true], kind);
+  }
+  p.me.control.setting = () => ({ data: { setting: 'dnd', value: 'off', confirmed: true, detail: 'Do Not Disturb is off.' } });
+  assert.equal((await control('setting', { key: 'dnd', value: 'on' })).outcome, 'unknown', 'confirmed, but not what was asked');
+  p.me.control.navigate = () => ({ data: { ok: false, note: 'No route there.' } });
+  assert.deepEqual(await control('navigate', { destination: 'home' }), { outcome: 'refused', why: 'No route there.' });
+});
+
+test('an app on the link without the phone controls: its open page is asked, and with it closed the answer says so', async () => {
+  const p = await link(wire.capsValue.replace(',status,setting,navigate,open_app,notifications', '')), page = {}, asked: string[] = [];
+  const all = [['status', {}], ['setting', { key: 'dnd', value: 'on' }], ['navigate', { destination: 'home' }], ['open', { name: 'Maps' }], ['notifications', {}]] as const;
+  for (const [route, body] of all) assert.match((await control(route, body)).why, /The phone app is not open/, route);
+  inbox.fromPhone(page, (m: any) => { asked.push(m.kind); queueMicrotask(() => inbox.result({ op: m.op, err: null, ...CONTROLS[m.kind](m.args) })); return true; }, wire.answers.messages.valid);
+  for (const [route, body] of all) assert.equal((await control(route, body)).outcome, 'handed', route);
+  assert.deepEqual([asked, p.asks], [['status', 'setting', 'navigate', 'open_app', 'notifications'], []]);
 });
 
 test('no phone at all: it says so and sends nothing', async () => {

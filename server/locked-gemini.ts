@@ -12,6 +12,9 @@ import { atomicJson } from './provider-state.ts';
 /** No underscore: agy names a tool mcp_<server>_<tool>, so without one in the server name the split is never in doubt. */
 export const LOCKED_SERVER_NAME = /^[a-zA-Z0-9-]+$/;
 
+/** What the phone's tool server needs to ask for the unlock (engine.ts buildClaudeLaunch). Handed over by name: agy need not pass its own environment on. */
+const UNLOCK_ENV = ['SB_LOCKED_URL', 'SB_LOCKED_SID', 'SB_LOCKED_TOKEN'];
+
 /** The locked servers in the form agy takes with a session (ACP mcpServers); none when the file is missing or broken. */
 export function lockedAcpServers(file: string, env: Record<string, string>): { servers: any[]; allowedNames: string[] } {
   let entries: [string, any][] = [];
@@ -20,7 +23,8 @@ export function lockedAcpServers(file: string, env: Record<string, string>): { s
   const servers: any[] = [];
   for (const [name, s] of entries) {
     if (!LOCKED_SERVER_NAME.test(name) || !s || s.disabled) continue;
-    if (typeof s.command === 'string' && s.command) servers.push({ name, command: expandVars(s.command, env), args: (Array.isArray(s.args) ? s.args : []).map((x: unknown) => expandVars(String(x), env)), env: pairs(s.env) });
+    if (typeof s.command === 'string' && s.command) servers.push({ name, command: expandVars(s.command, env), args: (Array.isArray(s.args) ? s.args : []).map((x: unknown) => expandVars(String(x), env)),
+      env: [...pairs(s.env), ...(name === 'phone' ? UNLOCK_ENV.filter((k) => env[k]).map((k) => ({ name: k, value: env[k] })) : [])] });
     else if (s.type === 'http' && typeof s.url === 'string' && s.url) servers.push({ type: 'http', name, url: expandVars(s.url, env), headers: pairs(s.headers) });
   }
   return { servers, allowedNames: servers.map((s) => s.name) };

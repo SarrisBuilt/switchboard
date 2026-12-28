@@ -1,0 +1,210 @@
+{
+  "version": 3,
+  "updated": "2026-12-28",
+  "comment": "The one machine-readable source for model and effort routing. The why is in knowledge/model-tiers.md. Read it only through fleet/lib/resolve-policy.mjs. For each slot (main, relay, twin) an agent override (agents.<registry name>) beats a fleet override (fleets.<fleet>.stages.<stage>), which beats the stage default (stages.<stage>). A departure from the doctrine (a verifier below max, a thinking stage on Claude, Codex composing or executing) is refused unless the override lists the rule id in ack and gives a reason. Edit the models to the ones your accounts offer, then run the resolver's validate command.",
+  "stages": {
+    "orchestrator": {
+      "model": "claude-opus-5-6",
+      "alias": "opus",
+      "effort": "high",
+      "temperature": null
+    },
+    "strategist": {
+      "provider": "codex",
+      "model": "gpt-6-astra",
+      "alias": null,
+      "effort": "xhigh",
+      "temperature": null,
+      "session_fallback": "executor",
+      "relay": {
+        "model": "claude-haiku-4-5",
+        "alias": "haiku",
+        "effort": "max"
+      },
+      "claude_fallback": {
+        "model": "claude-opus-5-6",
+        "alias": "opus",
+        "effort": "max"
+      }
+    },
+    "specialist": {
+      "provider": "codex",
+      "model": "gpt-6-astra",
+      "alias": null,
+      "effort": "xhigh",
+      "temperature": null,
+      "session_fallback": "executor",
+      "relay": {
+        "model": "claude-haiku-4-5",
+        "alias": "haiku",
+        "effort": "max"
+      },
+      "claude_fallback": {
+        "model": "claude-opus-5-6",
+        "alias": "opus",
+        "effort": "xhigh"
+      }
+    },
+    "retrieval": {
+      "model": "claude-sonnet-5-6",
+      "alias": "sonnet",
+      "effort": "max",
+      "temperature": null,
+      "note": "The fact-finder: reads sources and writes a facts file. Facts only, never recommendations. No relay and no twin."
+    },
+    "verifier": {
+      "model": "claude-opus-5-6",
+      "alias": "opus",
+      "effort": "max",
+      "temperature": null,
+      "note": "A different model family from the codex specialists it checks. Keep it at the highest effort for external-facing, high-risk and audit work."
+    },
+    "triage": {
+      "provider": "codex",
+      "model": "gpt-6-astra",
+      "alias": null,
+      "effort": "xhigh",
+      "temperature": null,
+      "session_fallback": "executor",
+      "relay": {
+        "model": "claude-haiku-4-5",
+        "alias": "haiku",
+        "effort": "max"
+      },
+      "claude_fallback": {
+        "model": "claude-opus-5-6",
+        "alias": "opus",
+        "effort": "high"
+      },
+      "note": "Chooses, deduplicates and ranks what goes to the verifier. Composing the result stays on the reporter stage."
+    },
+    "reporter": {
+      "model": "claude-opus-5-6",
+      "alias": "opus",
+      "effort": "high",
+      "temperature": null
+    },
+    "executor": {
+      "model": "claude-opus-5-6",
+      "alias": "opus",
+      "effort": "high",
+      "temperature": null
+    },
+    "smoke": {
+      "model": "claude-haiku-4-5",
+      "alias": "haiku",
+      "effort": "low",
+      "temperature": null
+    }
+  },
+  "mechanical": {
+    "locator": {
+      "model": "claude-haiku-4-5",
+      "alias": "haiku",
+      "effort": "low"
+    },
+    "classifier": {
+      "model": "claude-haiku-4-5",
+      "alias": "haiku",
+      "effort": "low"
+    },
+    "extractor": {
+      "model": "claude-sonnet-5-6",
+      "alias": "sonnet",
+      "effort": "medium",
+      "jobs": [
+        "chat_progress"
+      ]
+    },
+    "chat_router": {
+      "model": "claude-sonnet-5-6",
+      "alias": "sonnet",
+      "effort": "low"
+    },
+    "chat_filer": {
+      "model": "claude-sonnet-5-6",
+      "alias": "sonnet",
+      "effort": "low"
+    }
+  },
+  "providers": {
+    "claude": {
+      "surface": "Claude Code: headless sessions, subagents, and workflow scripts."
+    },
+    "codex": {
+      "surface": "An MCP bridge that runs the Codex CLI (codex_run). A codex stage is reached through a Claude relay subagent.",
+      "sandbox": "workspace-write",
+      "timeout_seconds": 3600,
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "quota": "Check the plan window before a run. Past the operator's limit, run the Claude twins for every codex stage; inside a run, a relay that replies ESCALATE is re-run as its twin.",
+      "models": {
+        "gpt-6-astra": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "gpt-5.6-sol": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "gpt-5.6-terra": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "gpt-5.6-luna": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "gpt-5.5": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ]
+      },
+      "models_note": "The efforts each Codex model accepts, limited to what the bridge passes. Edit this table to match the models your account offers."
+    }
+  },
+  "cadences": {
+    "on-demand": "orchestrator",
+    "review": "orchestrator",
+    "research": "orchestrator",
+    "build": "executor",
+    "smoke": "smoke"
+  },
+  "constraints": {
+    "temperature": "Sampling parameters (temperature, top_p, top_k) are not a knob on the Claude 5 family: the API rejects them. null here means the API default. Effort is the knob.",
+    "effortSurfaces": "Direct API: output_config.effort. Claude Code CLI: --effort. Subagent definitions (.claude/agents/*.md): frontmatter. Levels: low | medium | high | xhigh | max.",
+    "aliasNote": "Alias values are Claude Code shorthands for a model family. Use the full model id in API code and anywhere the exact version matters; use the alias only where a tool restricts input to aliases.",
+    "codexStages": "A stage on codex cannot host a session, because a session needs Claude Code's own tools: the runner uses that stage's session_fallback instead. Inside a run a codex stage is reached through a Claude relay subagent (relay) and has a native Claude twin (claude_fallback) for a used-up quota or an ESCALATE reply.",
+    "stageProviders": "claude and codex hold the text stages. The orchestrator and executor stay on Claude."
+  },
+  "hierarchy": {
+    "boss": "orchestrator",
+    "rule": "Claude Opus is the default boss: it orchestrates, verifies, composes, executes, and has the final say. Codex gpt-6-astra holds the thinking stages (strategist, specialists, triage) and reports back. Codex never orchestrates, verifies, composes external-facing text, executes a change, or decides what ships."
+  },
+  "fleets": {
+    "core": {
+      "label": "Core",
+      "stages": {}
+    }
+  },
+  "agents": {}
+}

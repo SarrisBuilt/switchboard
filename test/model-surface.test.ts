@@ -160,6 +160,7 @@ test('a locked chat is told of no boss or council tool, and that commands, files
   assert.match(lockedGeminiPrompt('Max'), /^You are Max \(Gemini\) on the owner's locked phone\./);
   assert.match(LOCKED_NOTE, /You cannot run commands, read files, search /);
   assert.match(lockedGeminiPrompt(), /never try to run commands, read or write files, search the web, or start subagents\./);
+  assert.match(LOCKED_NOTE, /request_unlock/);
 });
 
 test('the sheet keeps the split: Gemini is the boss, Claude writes code only, Astra reviews and fact-checks', () => {

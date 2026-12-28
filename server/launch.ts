@@ -10,21 +10,27 @@ export { WORKER_POLICY, WORKER_TOOLS, stripWorkerOverrides, workerFlags } from '
 // Stored names. Claude reports manual approvals as "default"; normalize at the boundary.
 export const MODES = ['bypassPermissions', 'auto', 'acceptEdits', 'manual', 'locked'] as const;
 /**
- * A chat started on the owner's phone while it is locked (the phone app): no built-in tools at all,
+ * A process that answers the owner's phone while it is locked (the phone app): no built-in tools at all,
  * so nothing that runs code or commands, reads files or searches; only the MCP servers in config.lockedMcp (the owner's
  * choice: home controls, alarms, reminders), each allowed outright. Claude (lockedFlags) or Gemini (locked-gemini.ts) runs it.
- * Set when the chat is made and never changed (http.ts 'mode').
+ * It belongs to the phone, never to a chat: any chat runs this way for what a locked phone sends it, and as usual again after
+ * that (http.ts swapRuntime). So it is a launch's mode only, never a chat's stored one.
  */
 export const LOCKED = 'locked';
+/** A chat's stored permission mode (null = the default). A chat from before locking belonged to the phone may have LOCKED stored: that means nothing now. */
+export const storedMode = (mode: string | null | undefined): string | null => (mode === LOCKED ? null : mode ?? null);
 /** A task opened from the owner's own tools on this computer (over loopback, its context "task:<id>") may name its boss on a new chat. */
 export const canPickBoss = (via: string, contextId: unknown): boolean => via === 'local' && typeof contextId === 'string' && /^task:\d+$/.test(contextId);
 /**
- * Who runs a chat made now: the master switch, unless the chat may ask for the other one. Two kinds may ask: a spoken
- * message that named the other one ("Gemini, ..." or "Claude, ..."), and a task opened from the owner's own tools
- * (canPickBoss, passed as allow), which never applies to a chat started on the locked phone. A typed message from the page always gets the switch.
+ * Who runs a chat made now. The first that applies decides:
+ * 1. a spoken message: the boss the page says it named ("Gemini, ..." or "Claude, ..."), else the master switch;
+ * 2. a task opened from the owner's own tools (canPickBoss, passed as allow), never on the locked phone: the boss it asks for, else the switch;
+ * 3. a typed message that opens with a name: that boss (`named`, read here from the message's own words), locked or not;
+ * 4. the master switch. What a typed message's request asks for (`asked`) counts for nothing.
+ * It only says who answers. What a locked phone may do is held apart from it (LOCKED), whoever that is.
  */
-export const bossFor = (master: 'claude' | 'gemini', mode: unknown, voice: boolean, asked: unknown, allow = false): 'claude' | 'gemini' =>
-  (voice || (allow && mode !== LOCKED)) && (asked === 'claude' || asked === 'gemini') ? asked : master;
+export const bossFor = (master: 'claude' | 'gemini', mode: unknown, voice: boolean, asked: unknown, allow = false, named: 'claude' | 'gemini' | null = null): 'claude' | 'gemini' =>
+  voice || (allow && mode !== LOCKED) ? (asked === 'claude' || asked === 'gemini' ? asked : master) : named ?? master;
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 // The aliases Claude Code itself offers for /model.
 export const MODELS = ['fable', 'opus', 'sonnet', 'haiku', 'opus[1m]', 'sonnet[1m]', 'fable[1m]', 'opusplan', 'best'] as const;

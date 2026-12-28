@@ -76,7 +76,7 @@ export function result(m: any) {
   waiting.delete(op);
   // `unknown` from the phone: part of it may have gone out (a long text split in parts, one part failed).
   done(m?.err == null ? { outcome: 'handed', ...(m?.data === undefined ? {} : { data: m.data }) }
-    : { outcome: m?.unknown === true ? 'unknown' : 'refused', why: oneLine(m.err, 200) });
+    : { outcome: m?.unknown === true ? 'unknown' : 'refused', why: oneLine(m.err, 600) });  // room for ten app names (openApp)
 }
 
 export function gone(socket: object) { phones.delete(socket); }
@@ -173,11 +173,11 @@ const phoneAsk = (kind: string, args: object, waitMs?: number) => ask((op) => ({
 // texts read reaches the phone while it is locked and the app is closed. Each request waits here until the phone
 // collects it (once, never twice) or its deadline passes. For a texts read the phone asks the owner first (notification,
 // fingerprint). The app names what else it answers there with every poll (X-Switchboard-Link-Caps): its message
-// alerts, contact lookups, replies, new texts, and "here" (it is up). An app that names nothing is an older one, and
+// alerts, contact lookups, replies, new texts, calls, the phone itself, and "here" (it is up). An app that names nothing is an older one, and
 // gets those through its open page as before.
 /** needCap: the phone must name this in its poll to be given the request (an older app would not know it). */
 export type LinkReq = { op: string; kind: string; args: object; deadline: number; needCap?: string };
-const NEED_CAP = new Set(['messages', 'contacts', 'reply', 'sms', 'here']);
+const NEED_CAP = new Set(['messages', 'contacts', 'reply', 'sms', 'call', 'status', 'setting', 'navigate', 'open_app', 'notifications', 'here']);
 const LINK_FRESH_MS = 120_000;
 const linkQueue: LinkReq[] = [];
 let linkPoll: ((r: LinkReq[]) => void) | null = null;
@@ -193,7 +193,7 @@ export const linkSupports = (kind: string, now = Date.now()) => linkUp(now) && l
 function linkFlush(now = Date.now()) {
   for (let i = linkQueue.length - 1; i >= 0; i--) if (linkQueue[i].deadline <= now) linkQueue.splice(i, 1);
   if (!linkPoll) return;
-  // Asked while a newer app was on the link, collected by an older one: refused, and never tried through the page instead.
+  // Asked while a newer app was on the link, collected by an older one: refused, and only a plain read (quick) may try the page instead.
   const ready = linkQueue.splice(0).filter((r) => {
     if (!r.needCap || linkCaps.has(r.needCap)) return true;
     result({ op: r.op, err: 'The phone reconnected on an older phone app version that does not support this over the background link.' });
@@ -235,9 +235,10 @@ function linkAsk(kind: string, args: object, waitMs: number, late = 'No answer f
 
 /** What the phone answers with the app closed and without asking the owner: the Clock's alarms and the calendar, read only, and the alarm
  *  volume. Over the link when it is up. The open page takes it when the link is down, or when the link said a plain no
- *  (an older app): never after an unclear answer, which may have changed the volume already. */
+ *  (an older app): never after an unclear answer, which may have changed the volume already. What the phone has to name
+ *  (NEED_CAP) goes over the link only when it does. */
 async function quick(kind: string, args: object, pageMs?: number): Promise<Outcome> {
-  if (linkUp()) {
+  if (NEED_CAP.has(kind) ? linkSupports(kind) : linkUp()) {
     const r = await linkAsk(kind, args, waits.quick, LINK_LATE);
     if (r.outcome !== 'refused' || !pageOpen()) return r;
   }
@@ -360,14 +361,18 @@ export async function send(channel: unknown, number: unknown, text: unknown, now
 }
 
 /** A phone call from the owner's phone to a looked-up number. Same guards as a new message:
- *  a number from a lookup in the last hour, and the daily cap (a call counts as one attempt). */
+ *  a number from a lookup in the last hour, and the daily cap (a call counts as one attempt). It goes one way only, over
+ *  the link or to the open page, whatever that way answers: trying the other could call twice. */
 export async function call(number: unknown, now = Date.now()): Promise<Outcome> {
   const n = typeof number === 'string' ? number : '';
   const k = gate(n, now, 'called');
   if ('outcome' in k) return k;
   sends.push(now);
   saveSends();
-  return { ...(await phoneAsk('call', { number: n })), who: k.name, app: 'Phone call' };
+  const r = linkSupports('call', now)
+    ? await linkAsk('call', { number: n }, waits.quick, 'The phone did not answer in time. The call may have started: check the phone before calling again.')
+    : await phoneAsk('call', { number: n });
+  return { ...r, who: k.name, app: 'Phone call' };
 }
 
 /** Instagram cannot be sent for them: the phone copies the text and opens Instagram's messages. */
@@ -416,6 +421,88 @@ export async function alarmVolume(percent: unknown): Promise<Outcome> {
 /** Their next meetings from the phone's own calendars (read only; also from a locked phone, and with the app closed). */
 export async function agenda(): Promise<Outcome> {
   return quick('agenda', {});
+}
+
+// ---- The phone itself. The same checks, in the same words, as the app's own:
+// test/fixtures/link-protocol.json holds both to them.
+
+const ON_OFF = /^(on|off)$/;
+const PERCENT = /^(0|[1-9]\d?|100)$/;
+const SETTINGS = new Map<unknown, [RegExp, string]>([
+  ['flashlight', [ON_OFF, 'Flashlight is on or off.']],
+  ['dnd', [ON_OFF, 'Do Not Disturb is on or off.']],
+  ['ringer', [/^(normal|vibrate|silent)$/, 'Ringer is normal, vibrate or silent.']],
+  ['media_volume', [PERCENT, 'Media volume is a whole percent, 0 to 100.']],
+  ['brightness', [/^(auto|0|[1-9]\d?|100)$/, 'Brightness is auto or a whole percent, 0 to 100.']],
+]);
+
+/** One line of plain words, trimmed. */
+function line(v: unknown, max: number, what: string): string {
+  const s = typeof v === 'string' ? v : '';
+  if (/[\x00-\x1f\x7f]/.test(s)) throw new UserError(`That ${what} has a control character in it.`);
+  if (!s.trim()) throw new UserError(`No ${what}.`);
+  if (s.trim().length > max) throw new UserError(`That ${what} is too long (${max} characters at most).`);
+  return s.trim();
+}
+
+/** Something the phone does: one way only, over the link or to the open page, whatever that way answers. */
+const act = (kind: string, args: object, may: string): Promise<Outcome> => (linkSupports(kind)
+  ? linkAsk(kind, args, waits.quick, `The phone did not answer in time. ${may}: check the phone before trying again.`) : phoneAsk(kind, args));
+
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const said = (v: unknown): v is string => typeof v === 'string' && !!v.trim();
+/** What the phone says it did or read counts only when the answer is whole. Anything else is unclear, and never asked again here:
+ *  a change may have been made. */
+const whole = (r: Outcome, what: string, ok: (d: Record<string, unknown>) => boolean): Outcome => (r.outcome !== 'handed' || (isObject(r.data) && ok(r.data)) ? r
+  : { outcome: 'unknown', why: `The phone sent an incomplete ${what} reply. Check the phone before trying again.` });
+
+/** Battery, ringer, Do Not Disturb, volumes, brightness and whether it is locked (read only). null = the phone could not read that level. */
+export async function phoneStatus(): Promise<Outcome> {
+  const level = (v: unknown) => v === null || (typeof v === 'number' && Number.isFinite(v));
+  return whole(await quick('status', {}), 'status', (d) => level(d.battery) && level(d.brightness) && [d.mediaVolume, d.alarmVolume].every(Number.isFinite)
+    && [d.ringer, d.dnd, d.brightnessMode].every(said) && typeof d.charging === 'boolean' && typeof d.locked === 'boolean');
+}
+
+/** Whether the value the phone calls confirmed is the one asked for. A percent lands on the phone's nearest step, so any percent will do. */
+const agrees = (asked: string, got: unknown) => (typeof got === 'string' || typeof got === 'number') && (PERCENT.test(asked) ? PERCENT.test(String(got)) : String(got).toLowerCase() === asked);
+
+/** One of five settings, read back by the phone; the value goes as text ("on", "40"). */
+export async function phoneSetting(key: unknown, value: unknown): Promise<Outcome> {
+  const rule = SETTINGS.get(key);
+  if (!rule) throw new UserError('Not a phone setting: use flashlight, dnd, ringer, media_volume or brightness.');
+  const v = typeof value === 'string' || typeof value === 'number' ? String(value) : '';
+  if (!rule[0].test(v)) throw new UserError(rule[1]);
+  // confirmed: the phone read back what was asked. Only the flashlight cannot be read back (null).
+  return whole(await act('setting', { key, value: v }, 'The setting may have changed'), 'setting',
+    (d) => d.setting === key && said(d.detail) && (d.confirmed === false || ((d.confirmed === true || (key === 'flashlight' && d.confirmed === null)) && agrees(v, d.value))));
+}
+
+/** Directions in Google Maps on the phone, started at once. */
+export async function navigate(destination: unknown, mode?: unknown): Promise<Outcome> {
+  const to = line(destination, 200, 'destination'), how = mode ?? '';
+  if (!['', 'driving', 'walking', 'transit', 'bicycling'].includes(how as string)) throw new UserError('Travel mode is driving, walking, transit or bicycling.');
+  const asked = { destination: to, mode: how || 'driving' }, r = await act('navigate', asked, 'Navigation may have started');
+  if (r.outcome === 'handed' && isObject(r.data) && r.data.ok === false) return { outcome: 'refused', why: said(r.data.note) ? oneLine(r.data.note, 600) : 'The phone did not start navigation.' };
+  return whole(r, 'navigation', (d) => d.ok === true && said(d.note) && d.destination === asked.destination && d.mode === asked.mode);
+}
+
+/** An app on the phone by its name; the phone refuses, with the names, when several fit. */
+export async function openApp(name: unknown): Promise<Outcome> {
+  return whole(await act('open_app', { name: line(name, 80, 'app name') }, 'The app may have opened'), 'app', (d) => said(d.app) && said(d.note));
+}
+
+export type Notice = { app: string; pkg: string; title: string; text: string; when: number };
+
+/** What every app shows in the phone's notification shade now, newest first (read only; nothing is kept here). */
+export async function notifications(limit: unknown = 15): Promise<Outcome & { listening?: boolean; items?: Notice[] }> {
+  if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 25) throw new UserError('Count is a whole number, 1 to 25.');
+  const r = whole(await quick('notifications', { limit }), 'notification', (x) => typeof x.listening === 'boolean' && Array.isArray(x.items)
+    && x.items.every((n) => isObject(n) && [n.app, n.title, n.text].every((v) => typeof v === 'string') && Number.isFinite(n.when)));  // one bad entry spoils the list: never quietly left out
+  if (r.outcome !== 'handed') return r;
+  const d: any = r.data;
+  const items = d.items.map((n: any) => ({ app: oneLine(n.app, 200) || '?', pkg: oneLine(n.pkg, 200), title: oneLine(n.title, 200), text: oneLine(n.text, 200), when: n.when }))
+    .sort((a: Notice, b: Notice) => b.when - a.when).slice(0, limit);
+  return { outcome: 'handed', listening: d.listening, items };
 }
 
 /** How long a texts read over the link waits for their OK on the phone. */

@@ -22,8 +22,10 @@ import type { Prefs } from './db.ts';
 import { prefs, groups, voiceGroup, mutate, undo, authDb, pushDb, meta, origins, tx } from './db.ts';
 import * as auth from './auth.ts';
 import QRCode from 'qrcode';
-import { UserError, UnconfirmedError, ConfirmError, validId, branchNote, working, type Engine, type ExitInfo, type Extra, type Image, type Interaction, type StartOpts } from './engine.ts';
-import { MODES, EFFORTS, MODELS, DEFAULT_MODE, LOCKED, bossFor, canPickBoss, pick, type Launch } from './launch.ts';
+import { UserError, UnconfirmedError, ConfirmError, validId, branchNote, working, type Engine, type ExitInfo, type Extra, type Image, type Interaction, type Runtime, type StartOpts } from './engine.ts';
+import { called } from '../web/src/called.ts';
+import { answer, openQuestion } from './answer.ts';
+import { MODES, EFFORTS, MODELS, DEFAULT_MODE, LOCKED, bossFor, canPickBoss, pick, storedMode, type Launch } from './launch.ts';
 import type { Catalog, SessionView } from './catalog.ts';
 import { IMAGE_TYPES, type Item, type MessageOrigin } from './transcript.ts';
 import type { Ownership } from './ownership.ts';
@@ -43,6 +45,7 @@ import { previewGeminiRules, type RulesPreview } from './gemini-rules.ts';
 import { WORKER_POLICY, WORKER_TOOLS } from './worker-policy.ts';
 import { HealthBoard, CrashTracker, buildHealthSnapshot, healthSignature, nextHealthExpiry, type HealthEntry, type HealthSnapshot } from './health.ts';
 import * as watch from './watch.ts';
+import { VoiceElevation, clearPasscode, lockedUntil, passcodeRev, setPasscode, status as passcodeStatus, verifyPasscode } from './voice-passcode.ts';
 import { Readable } from 'node:stream';
 
 type Via = 'local' | 'public' | 'tailnet';
@@ -146,18 +149,35 @@ function serveStatic(req: http.IncomingMessage, res: http.ServerResponse) {
 const filesDir = path.join(config.dataDir, 'files');
 
 // subAt: when this client last opened or looked at its chat (the desk key talks into the one looked at last).
-// peek: the worker open in the drawer beside that chat; locked: the phone app says its phone is locked (watch.ts).
+// peek: the worker open in the drawer beside that chat. physLocked: this page says its phone is locked. locked, voiceUntil: how it
+// was last told it stands, locked or not, a spoken passcode counted in (syncPages). What is allowed is asked of clientLocked alone.
 // healthSig: the health reading it was sent last, so it hears only of changes to what it shows.
-type Client = watch.Watcher & { ws: WebSocket; subAt?: number; healthSig?: string; alive: boolean; via: Via; auth: auth.AuthSession | null };
+type Client = watch.Watcher & { ws: WebSocket; physLocked: boolean; voiceUntil: number | null; subAt?: number; healthSig?: string; alive: boolean; via: Via; auth: auth.AuthSession | null };
 const PAGE = 300;
 const HEALTH_MS = 150; // changes this close together go out as one health reading
 const MAX_TIMER = 2 ** 31 - 1;
+const PROMPT_MS = 90_000; // how long they have to say the passcode a locked chat asked for
+const RESUME_WAIT_MS = 5000; // how long what they asked waits, once they said it, for the reply that asked them to end
 /** What a worker is held to, as a page shows it (worker-policy.ts). No tool servers: --strict-mcp-config with none named. */
 const SANDBOX = { version: WORKER_POLICY, tools: [...WORKER_TOOLS], mcpServers: 0 };
 
-/** What a chat started on the locked phone is told it can and cannot do. */
-export const LOCKED_NOTE = 'The owner started this chat on their phone while it was locked, so it is limited on purpose: you can talk, and use the few tools you were given for a locked phone. ' +
-  'You cannot run commands, read files, search or reach the rest of their work. When they ask for anything else, say in one short sentence that they need to unlock the phone and use a normal chat for that.';
+/** What a chat is told it can and cannot do while it answers the locked phone. */
+export const LOCKED_NOTE = 'The owner\'s phone is locked, so this turn is limited: you can talk, and use the few tools you were given for a locked phone. ' +
+  'You cannot run commands, read files, search or reach other work. For anything else, call the request_unlock tool when you have one: the owner is asked for their voice passcode, and you do it once they have said it. Without that tool, or when no passcode is set, tell them in one short sentence to unlock the phone and ask again.';
+/** What a locked phone may ask of a chat: to look at it and to talk. Stopping has a rule of its own (handle). */
+const LOCKED_OK = new Set(['sub', 'unsub', 'unpeek', 'more', 'seen', 'new', 'send']);
+/** An answer to a question that is not the chat's open one any more (`expectedRef`). Nothing was sent. */
+class AnsweredError extends UserError {
+  alreadyAnswered = true;
+  constructor() { super('That question was already answered.'); }
+}
+const LOCKED_CHANGE = 'Unlock your phone to change that.';
+/** Its plain requests that write: talking (speech to text, a reply read out), and this device's alerts, which its page puts back under the
+ *  current sign-in at every connect. The background link and the sign-in have doors of their own. Everything else waits for the unlock (api). */
+const LOCKED_POSTS = /^\/api\/(voice\/(transcribe|speak|route|ended)|push\/subscribe)$/;
+/** The rest, as the refusal names it: "Unlock your phone to ...". */
+const LOCKED_NO: Record<string, string> = { peek: 'open a worker', branch: 'branch a chat', terminal: 'open a terminal', takeover: 'take over a chat', takeoverAll: 'take over chats', mode: 'change permissions',
+  model: 'change the model', effort: 'change the effort', autoroute: 'change auto-pick', autocompact: 'change auto-compact', retryClaude: 'try Claude again', respond: 'answer this', heartbeat: 'end the heartbeat', stopTask: 'stop a task' };
 
 /** The Gemini rule sheet's hooks (gemini-rules.ts rulesMonitor): look at it again, rewrite it, and show it beside its sources. retryHealth: the board's line for workers tried again (crew.ts WorkerRetrier); without one the server claims its own. */
 export type RulesHooks = { syncRules?: () => void; refreshRules?: () => { bytes: number; sum: string } | Promise<{ bytes: number; sum: string }>; previewRules?: () => RulesPreview; retryHealth?: HealthEntry };
@@ -191,30 +211,68 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
   // Sign-ins whose phone is locked. Kept apart from the sockets: a phone that drops its line is still locked, for its next
   // socket and for its plain requests, until it says otherwise. While one is in here, every open socket of it is locked too.
   const lockedAuth = new Set<string>();
-  const clientLocked = (c: Client) => c.locked || (!!c.auth && lockedAuth.has(c.auth.id));
+  // Those of them open for a while by the spoken passcode (voice-passcode.ts). The phone itself is still locked then.
+  const elevation = new VoiceElevation();
+  const physicallyLocked = (c: Client) => c.physLocked || (!!c.auth && lockedAuth.has(c.auth.id));
+  const clientLocked = (c: Client) => physicallyLocked(c) && !(c.auth && elevation.isActive(c.auth.id));
 
-  /** News of a chat goes to a locked phone only when the chat was started locked, whatever that page still has open. */
-  const canSee = (c: Client, id: string) => !clientLocked(c) || prefs.get(id)?.perm_mode === LOCKED;
-  const follows = (c: Client, id: string) => watch.watches(c, id) && canSee(c, id);
+  // ---- A locked chat asks for the passcode, and goes on by itself once they have said it ----
+  /** The message each locked chat is answering, by the sign-in that sent it. `ambiguous`: others were queued with it, so nobody can say which one a tool call is for. */
+  const activeLockedTurns = new Map<string, { uuid: string; authId: string; text: string; at: number; ambiguous: boolean }>();
+  /** The passcode a sign-in is asked for, one at a time, with the request it is for. `resuming`: they said it, and that request is on its way. */
+  type PasscodePrompt = { id: string; sid: string; authId: string; originUuid: string; text: string; reason: string; expiresAt: number; resuming: boolean; timer: NodeJS.Timeout;
+    resumed?: Promise<Resumed> }; // resumed: how that went, also for the same passcode said twice
+  type Resumed = { voiceUntil: number | null; resumed: boolean; sid?: string; resumeUuid?: string; resumeError?: string; resumeUnknown?: true };
+  const pendingPrompts = new Map<string, PasscodePrompt>();
+  /** As its pages hear of it: never what they had asked. */
+  const publicPrompt = (p: PasscodePrompt | undefined) => (p ? { id: p.id, sid: p.sid, reason: p.reason, expiresAt: p.expiresAt } : null);
+  const pushPrompt = (authId: string) => broadcast({ t: 'passcodePrompt', prompt: publicPrompt(pendingPrompts.get(authId)) }, (c) => c.auth?.id === authId);
+  /** `id`: only that one, not one asked for since. */
+  const clearPrompt = (authId: string, id?: string) => {
+    const p = pendingPrompts.get(authId);
+    if (!p || (id !== undefined && p.id !== id)) return;
+    clearTimeout(p.timer);
+    pendingPrompts.delete(authId);
+    pushPrompt(authId);
+  };
+  /** What this chat asked the passcode for was stopped, or its process is gone. One they have said it for goes on: its locked process makes way for that. */
+  const dropPromptsOf = (sid: string) => { for (const p of [...pendingPrompts.values()]) if (p.sid === sid && !p.resuming) clearPrompt(p.authId, p.id); };
+  const clearPrompts = () => { for (const a of [...pendingPrompts.keys()]) clearPrompt(a); };
+  /** A turn runs, a message waits for one, or (no connection right now) neither can be seen. */
+  const atWork = (rt: Runtime) => rt.turn || rt.inFlight > 0 || rt.userCids.size > 0 || rt.conn === null;
+  /** Waits for this chat's process to finish what it is at, `ms` at most. False when it had not by then. */
+  const quietWithin = (sid: string, ms: number) => new Promise<boolean>((done) => {
+    const quiet = () => { const rt = engine.runtimes.get(sid); return !rt || !atWork(rt); };
+    if (quiet()) { done(true); return; }
+    const events = ['turn', 'exit', 'state']; // state: also a turn that ends without a word of whose it was
+    const end = (ok: boolean) => { clearTimeout(timer); for (const e of events) engine.off(e, look); done(ok); };
+    const look = (id: string) => { if (id === sid && quiet()) end(true); };
+    const timer = setTimeout(() => end(false), ms);
+    for (const e of events) engine.on(e, look);
+  });
 
-  catalog.on('session', (id: string, s: unknown) => broadcast({ t: 'session', id, s }, (c) => canSee(c, id)));
+  catalog.on('session', (id: string, s: unknown) => broadcast({ t: 'session', id, s }));
   catalog.on('groups', () => broadcast({ t: 'groups', groups: groupList() })); // one the filer made
   catalog.on('conv', (id: string, ch: any) => {
     // A branch carries its cut on every items push: a fork's inherited prefix streams in line by
     // line, so the boundary may only be reached after the first (reset-triggering) read.
     const msg = ch.reset ? { t: 'reset', id }
       : { t: 'items', id, append: ch.append ?? [], upsert: ch.upsert ?? [], ...(prefs.get(id)?.branch_of ? { cut: catalog.cutFor(id) } : {}) };
-    broadcast(msg, (c) => follows(c, id));
+    broadcast(msg, (c) => watch.watches(c, id));
   });
-  engine.on('overlay', (id: string, o: unknown) => broadcast({ t: 'overlay', id, o }, (c) => follows(c, id)));
-  engine.on('accepted', (id: string, uuid: string) => broadcast({ t: 'accepted', id, uuid }, (c) => follows(c, id)));
-  engine.on('interactions', (id: string, list: unknown) => broadcast({ t: 'interactions', id, list }, (c) => follows(c, id)));
-  engine.on('bg', (id: string, tasks: unknown) => broadcast({ t: 'bg', id, tasks }, (c) => follows(c, id)));
+  engine.on('overlay', (id: string, o: unknown) => broadcast({ t: 'overlay', id, o }, (c) => watch.watches(c, id)));
+  engine.on('accepted', (id: string, uuid: string) => broadcast({ t: 'accepted', id, uuid }, (c) => watch.watches(c, id)));
+  engine.on('interactions', (id: string, list: unknown) => broadcast({ t: 'interactions', id, list }, (c) => watch.watches(c, id)));
+  engine.on('bg', (id: string, tasks: unknown) => broadcast({ t: 'bg', id, tasks }, (c) => watch.watches(c, id)));
   engine.on('rate', (rate: unknown) => broadcast({ t: 'rate', rate }));
-  engine.on('notice', (id: string, level: string, text: string) => broadcast({ t: 'notice', id, level, text }, (c) => canSee(c, id)));
+  engine.on('notice', (id: string, level: string, text: string) => broadcast({ t: 'notice', id, level, text }));
   engine.on('turn', (id: string, t: crew.WorkerTurn) => {
     // Pages hear of turns that answered a message, never of one Claude began by itself. What broke it is for crewTurn alone.
-    if (!t.autonomous || t.uuids?.length) broadcast({ t: 'turn', id, uuids: t.uuids, text: t.text?.slice(0, 8000), error: t.error, stopped: t.stopped }, (c) => canSee(c, id));
+    if (!t.autonomous || t.uuids?.length) broadcast({ t: 'turn', id, uuids: t.uuids, text: t.text?.slice(0, 8000), error: t.error, stopped: t.stopped });
+    // Whichever message it answered: one still queued behind it cannot be told apart, so it asks for nothing, nor does a call of this one that comes late.
+    const rt = activeLockedTurns.get(id)?.ambiguous ? engine.runtimes.get(id) : null;
+    if (rt) rt.lockedToken = null;
+    activeLockedTurns.delete(id);
     crewTurn(id, t);
   });
   engine.on('turnStart', (id: string) => crewSafe(id, () => settler.onTurnStart(id)));
@@ -277,6 +335,8 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
     }, HEALTH_MS).unref();
   };
   const onExit = (id: string, info: ExitInfo) => {
+    activeLockedTurns.delete(id);
+    dropPromptsOf(id);
     crewSafe(id, () => retrier.onStopped(id, retrySettle(id)));
     crewSafe(id, () => settler.onExit(id, !info.expected, !!info.unfinished));
     crewSafe(id, () => dropAttention(id));
@@ -320,29 +380,53 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
     ownRetryHealth?.release();
     if (!passedEffects) effects.dispose(); // one passed in is its maker's to end
   };
-  /** Is this sign-in's phone locked? Its page says so on its socket; its other requests carry only the sign-in. */
-  const isLockedAuth = (authSessionId: string | undefined) => !!authSessionId && lockedAuth.has(authSessionId);
-  /** These pages lock or unlock. One that locks is told so at once; one that was locked gets the unlock, the workers' limits, the list and the health as they are now. */
-  const setLocked = (pages: Client[], on: boolean) => {
-    const changed = pages.filter((x) => x.locked !== on);
-    for (const x of pages) { watch.setLocked(x, on, catalog); if (on) x.healthSig = undefined; }
-    if (!changed.length) return;
-    if (on) {
-      for (const x of changed) x.ws.send(JSON.stringify({ t: 'lock', on: true }));
-      return;
+  /** Is this sign-in held to a locked phone's limits? Its page says so on its socket; its other requests carry only the sign-in. */
+  const isLockedAuth = (id: string | undefined) => !!id && lockedAuth.has(id) && !elevation.isActive(id);
+  /** Tells these pages how they stand now, where that changed. One that locks is told so at once; one that was locked gets the unlock, the workers' limits, the list and the health as they are now. */
+  const syncPages = (pages: Client[]) => {
+    const opened: Client[] = [];
+    for (const x of pages) {
+      const on = clientLocked(x), voiceUntil = on ? null : elevation.until(x.auth?.id), was = x.locked;
+      if (on === was && voiceUntil === x.voiceUntil) continue;
+      watch.setLocked(x, on, catalog);
+      x.voiceUntil = voiceUntil;
+      if (on) x.healthSig = undefined;
+      x.ws.send(JSON.stringify({ t: 'lock', on, voiceUntil }));
+      if (was && !on) opened.push(x);
     }
+    if (!opened.length) return;
     const sessions = remember(catalog.list());
-    for (const x of changed) {
-      x.ws.send(JSON.stringify({ t: 'lock', on: false }));
+    for (const x of opened) {
       x.ws.send(JSON.stringify({ t: 'policy', workerPolicy: SANDBOX }));
       x.ws.send(JSON.stringify({ t: 'sessions', sessions }));
       x.ws.send(JSON.stringify({ t: 'health', health: healthFor(x) }));
     }
   };
-  /** A phone said it is locked, or no longer: that goes for its sign-in, so for every page of it. */
+  /** The same for every page of a sign-in. */
+  const syncAuth = (authId: string) => syncPages([...clients].filter((x) => x.auth?.id === authId));
+  /** Passcodes being checked, each with its sign-in. One taken out before its answer opens nothing. */
+  const checking = new Map<symbol, string>();
+  const endVoice = (authId: string): boolean => {
+    clearPrompt(authId);
+    for (const [k, a] of checking) if (a === authId) checking.delete(k);
+    return elevation.revoke(authId);
+  };
+  /** A phone said it is locked, or no longer: that goes for its sign-in, so for every page of it. Either way what the passcode opened is over. */
   const setAuthLocked = (id: string, on: boolean) => {
     if (on) lockedAuth.add(id); else lockedAuth.delete(id);
-    setLocked([...clients].filter((x) => x.auth?.id === id), on);
+    endVoice(id);
+    for (const x of clients) if (x.auth?.id === id) x.physLocked = on;
+    syncAuth(id);
+  };
+  /** The passcode was set, changed or cleared, here or by the command (looked at with the web build): what the last one opened is locked again. */
+  let passcodeNow = passcodeRev();
+  const syncPasscode = () => {
+    if (passcodeRev() === passcodeNow) return;
+    passcodeNow = passcodeRev();
+    checking.clear();
+    clearPrompts();
+    for (const id of elevation.revokeAll()) syncAuth(id);
+    broadcast({ t: 'voicePasscode', configured: passcodeStatus().configured });
   };
 
   // ---- REST: metadata edits, each returns an undo token ----
@@ -390,12 +474,46 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
         if (parts[2] === 'texts') return send(res, 200, await inbox.texts(b.number, b.days));
         if (parts[2] === 'recent') return send(res, 200, await inbox.recent(b.hours, b.limit));
         if (parts[2] === 'alarmvolume') return send(res, 200, await inbox.alarmVolume(b.percent));
+        if (parts[2] === 'status') return send(res, 200, await inbox.phoneStatus());
+        if (parts[2] === 'setting') return send(res, 200, await inbox.phoneSetting(b.key, b.value));
+        if (parts[2] === 'navigate') return send(res, 200, await inbox.navigate(b.destination, b.mode));
+        if (parts[2] === 'open') return send(res, 200, await inbox.openApp(b.name));
+        if (parts[2] === 'notifications') return send(res, 200, await inbox.notifications(b.limit));
       }
       return send(res, 404, { error: 'not found' });
+    }
+    // A chat answering the locked phone was asked for something that needs the unlock (scripts/unlock-mcp.mjs request_unlock): the owner
+    // is asked for the passcode, and the message it is answering goes on once they have said it. Its token stands in for a page's origin,
+    // and says which process asks: it is no good any more once a call of another turn could come in under it (engine.ts Runtime.lockedToken).
+    if (req.method === 'POST' && parts[1] === 'locked' && parts[2] === 'request-unlock' && parts.length === 3) {
+      if (g.via !== 'local') return send(res, 403, { error: 'Only from this computer' });
+      const b = await readJson(req, 16 << 10), sid = b?.sid, reason = typeof b?.reason === 'string' ? b.reason.trim() : '';
+      const rt = validId(sid) && engine.lockedTokenOk(sid, b.token) ? engine.runtimes.get(sid) : undefined;
+      if (!rt) return send(res, 403, { error: 'This call does not come from a chat on this hub.' });
+      if (!reason || reason.length > 160 || /[\x00-\x1f\x7f]/.test(b.reason)) return send(res, 400, { error: 'Bad reason' });
+      const no = (message: string) => send(res, 200, { armed: false, message });
+      rt.sawUnlockTool = true;
+      syncPasscode();
+      if (!passcodeStatus().configured) return no('No voice passcode is set yet. Tell the owner in one short sentence to unlock their phone and ask again.');
+      const turn = activeLockedTurns.get(sid);
+      if (closing || !turn) return no('No active locked request to unlock for. Ask the owner to repeat their request.');
+      if (turn.ambiguous) return no('Multiple locked messages were queued together. Tell the owner to unlock their phone and ask again.');
+      if (!lockedAuth.has(turn.authId) || elevation.isActive(turn.authId)) return no('Phone is already unlocked.');
+      const id = crypto.randomUUID(), { authId } = turn;
+      clearTimeout(pendingPrompts.get(authId)?.timer);
+      const timer = setTimeout(() => { if (!pendingPrompts.get(authId)?.resuming) clearPrompt(authId, id); }, PROMPT_MS).unref();
+      pendingPrompts.set(authId, { id, sid, authId, originUuid: turn.uuid, text: turn.text, reason, expiresAt: Date.now() + PROMPT_MS, resuming: false, timer });
+      pushPrompt(authId);
+      return send(res, 200, { armed: true, message: 'Passcode prompt armed. Ask the owner in one short sentence to say their passcode (no prefix needed) and tell them you will handle it as soon as they do.' });
     }
     if (req.method === 'GET' && parts[1] === 'state') return send(res, 200, { sessions: catalog.list(), groups: groupList(), rate: engine.rate });
     /** Does this request come from a locked phone? Its sign-in says so, or the request itself. */
     const fromLocked = () => (g.via === 'public' && isLockedAuth(auth.sessionFrom(req.headers.cookie)?.id)) || url.searchParams.get('locked') === '1';
+    /** The same for the phone itself, also while the spoken passcode has it open: that never changes the passcode. */
+    const isPhysicallyLockedReq = () => {
+      const id = g.via === 'public' ? auth.sessionFrom(req.headers.cookie)?.id : undefined;
+      return (!!id && (lockedAuth.has(id) || elevation.isActive(id))) || url.searchParams.get('locked') === '1';
+    };
     if (req.method === 'GET' && parts[1] === 'health' && parts.length === 2) {
       // It names chats, so a locked phone does not get it here either.
       if (fromLocked()) return send(res, 403, { error: 'Unlock your phone to view system health.' });
@@ -471,6 +589,7 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
       const v = best?.sub ? catalog.view(best.sub) : null;
       return send(res, 200, { id: best?.sub ?? null, name: v?.name ?? v?.title ?? null, boss: best?.sub && v ? chatBoss(best.sub) : null, master: boss() });
     }
+    if (req.method === 'GET' && parts[1] === 'voice-passcode' && parts.length === 2) return send(res, 200, passcodeStatus());
     if (req.method === 'GET' && parts[1] === 'swear' && parts.length === 2) return send(res, 200, { on: swearOn(), available: hasPersona() });
     if (req.method === 'GET' && parts[1] === 'boss' && parts.length === 2) return send(res, 200, { boss: boss() });
     if (req.method === 'GET' && parts[1] === 'setups' && parts.length === 2) return send(res, 200, { setups: crew.setups.list() });
@@ -495,15 +614,28 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
     }
     if (req.method !== 'POST') return send(res, 405, { error: 'method' });
     if (req.headers.origin !== g.origin) return send(res, 403, { error: 'origin' });
+    /** A locked phone changes nothing here. Refused with the rest of the body let go by, so the answer arrives. */
+    const lockedOut = () => {
+      if (LOCKED_POSTS.test(`/${parts.join('/')}`) || !(parts[1] === 'voice-passcode' ? isPhysicallyLockedReq() : fromLocked())) return false;
+      send(res, 403, { error: LOCKED_CHANGE }, { Connection: 'close' });
+      req.resume();
+      return true;
+    };
+    if (lockedOut()) return;
     if (parts[1] === 'sessions' && parts[3] === 'files' && parts.length === 4) {
       // One attached file, the raw body: saved before the message is sent (a new session's id is
       // chosen by the page, so this works before the session exists).
       if (!validId(parts[2])) return send(res, 400, { error: 'Bad session id' });
+      // Its body can take a while: a device removed, or a phone locked, meanwhile leaves no file.
+      const still = () => {
+        if (g.via === 'public' && !auth.sessionFrom(req.headers.cookie)) throw new files.FileError('Sign in first', 401);
+        if (fromLocked()) throw new files.FileError(LOCKED_CHANGE, 403);
+      };
       try {
-        const f = await files.save(filesDir, parts[2], url.searchParams.get('name') ?? '', Number(req.headers['content-length'] ?? -1), req);
+        const f = await files.save(filesDir, parts[2], url.searchParams.get('name') ?? '', Number(req.headers['content-length'] ?? -1), req, still);
         return send(res, 200, { ok: true, file: { id: f.id, name: f.name, size: f.size } });
       } catch (e: any) {
-        if (e instanceof files.FileError) { send(res, 400, { error: e.message }, { Connection: 'close' }); req.resume(); return; }
+        if (e instanceof files.FileError) { send(res, e.status, { error: e.message }, { Connection: 'close' }); req.resume(); return; }
         throw e;
       }
     }
@@ -522,6 +654,7 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
     const body = await readJson(req);
     // The body arrived after a wait: a device removed meanwhile must not get its edit in.
     if (g.via === 'public' && !auth.sessionFrom(req.headers.cookie)) return send(res, 401, { error: 'Sign in first' });
+    if (lockedOut()) return; // nor one from a phone locked meanwhile
     const done = (token: string, touched: string[] = [], groupsChanged = false) => {
       for (const id of touched) catalog.touch(id);
       if (groupsChanged) broadcast({ t: 'groups', groups: groupList() });
@@ -536,6 +669,22 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
       rules.syncRules?.(); // no usable rule sheet matters more while Gemini is the boss
       if (boss() === 'gemini') void refreshGemini();
       return send(res, 200, { ok: true, boss: boss() });
+    }
+    // The spoken passcode. Whatever a change of it finds open by voice is locked again (syncPasscode).
+    if (parts[1] === 'voice-passcode' && parts.length === 2) {
+      if (body?.clear === true) clearPasscode();
+      else {
+        // Hashing is a wait too.
+        const signedOut = () => g.via === 'public' && !auth.sessionFrom(req.headers.cookie);
+        try { await setPasscode(body?.phrase, body?.ttlMin, () => { if (signedOut() || isPhysicallyLockedReq()) throw new UserError(LOCKED_CHANGE); }); }
+        catch (e) {
+          if (signedOut()) return send(res, 401, { error: 'Sign in first' });
+          if (lockedOut()) return;
+          throw e;
+        }
+      }
+      syncPasscode();
+      return send(res, 200, { ok: true, ...passcodeStatus() });
     }
     // Saved setups (crew.ts): the launch choices used together, under a name.
     if (parts[1] === 'setups' && (parts.length === 2 || (parts[2] === 'delete' && parts.length === 3))) {
@@ -624,6 +773,40 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
           const at = catalog.view(id)?.lastAt;
           if (body.done && !at) throw new UserError('No such session');
           return done(mutate(body.done ? 'Marked done' : 'Marked not done', [['prefs', id, ['done_at']]], () => prefs.set(id, { done_at: body.done ? at! : null })), [id]);
+        }
+        case 'answer': {
+          // A tap on one of the lettered options under a reply (web/src/Conversation.tsx).
+          const { ref, letter, uuid } = body ?? {};
+          if (!validId(ref) || typeof letter !== 'string' || !/^[A-H]$/.test(letter) || !validId(uuid)) return send(res, 400, { ok: false, text: 'Bad answer.' });
+          engine.noteUser(id);
+          // They may wait for another answer, the chat's gate and its process: what let them in is asked again right before the letter goes.
+          const signedOut = () => g.via === 'public' && !auth.sessionFrom(req.headers.cookie);
+          const still = () => {
+            if (closing) throw new UserError('Restarting. Try again in a moment.');
+            if (signedOut()) throw new UserError('Sign in first');
+            if (fromLocked()) throw new UserError(LOCKED_CHANGE);
+          };
+          const authId = g.via === 'public' ? auth.sessionFrom(req.headers.cookie)?.id : undefined;
+          let r: { ok: boolean; text: string; alreadyAnswered?: boolean; uncertain?: boolean };
+          try {
+            r = await answer(id, ref, letter, uuid, {
+              stateDir: path.join(config.dataDir, 'answers'),
+              file: () => transcriptOf(id),
+              view: () => catalog.view(id),
+              send: async (sending) => {
+                try {
+                  await own.exclusive(id, async () => { still(); await sendInto(id, { uuid, text: letter, images: [] }, false, still, authId, { ref, sending }); });
+                  return { ok: true };
+                } catch (e) {
+                  if (!(e instanceof UserError)) { console.error(e); throw e; }
+                  return { ok: false, error: e.message, ambiguous: e.ambiguous, alreadyAnswered: e instanceof AnsweredError };
+                }
+              },
+            });
+          } catch (e) { r = { ok: false, text: (e as Error).message }; }
+          if (r.ok) return send(res, 200, r);
+          if (r.alreadyAnswered || r.uncertain) return send(res, 409, r);
+          return send(res, signedOut() ? 401 : fromLocked() ? 403 : 400, r);
         }
       }
     }
@@ -769,7 +952,7 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
   /** Close every public socket whose session matches (device removed, signed out, expired). */
   function closeSockets(match: (a: auth.AuthSession) => boolean) {
     for (const c of clients) if (c.auth && match(c.auth)) c.ws.close(4401, 'signed out');
-    for (const id of lockedAuth) if (!auth.stillValid({ id, credentialId: '', expiresAt: 0 })) lockedAuth.delete(id); // a sign-in that ended opens nothing any more
+    for (const id of lockedAuth) if (!auth.stillValid({ id, credentialId: '', expiresAt: 0 })) { lockedAuth.delete(id); endVoice(id); } // a sign-in that ended opens nothing any more
   }
   const authTimer = setInterval(() => closeSockets((a) => !auth.stillValid(a)), 60_000).unref();
 
@@ -780,10 +963,10 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
     const next = readBuild(config.webDist);
     if (next && next !== currentBuild) { currentBuild = next; broadcast({ t: 'build', build: currentBuild }); }
   };
-  const buildWatch = setInterval(syncBuild, 10_000).unref();
+  const buildWatch = setInterval(() => { syncBuild(); syncPasscode(); }, 10_000).unref();
 
   // ---- WebSocket: live list, conversations, session actions ----
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 64 << 20 });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 64 << 20, perMessageDeflate: { threshold: 1024 } }); // the chat list is over 1 MB and goes to phones
   // A malformed handshake (bad key or version) would get the library's own bare reply; with
   // a listener it is ours to answer.
   wss.on('wsClientError', (_e, socket, req) => refuse(socket, gate(req), '400 Bad Request'));
@@ -797,20 +980,21 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
       refuse(socket, g, '403 Forbidden');
       return;
     }
-    // ?locked=1: the phone app's page, its phone locked (web/src/store.ts connect), so not even hello names other chats.
+    // ?locked=1: the phone app's page, its phone locked (web/src/store.ts connect), so not even hello carries what a locked phone may not have.
     const locked = url.searchParams.get('locked') === '1';
     wss.handleUpgrade(req, socket, head, (ws) => onClient(ws, g.via, session, locked));
   });
 
   function onClient(ws: WebSocket, via: Via, session: auth.AuthSession | null, locked: boolean) {
     if (session && locked) setAuthLocked(session.id, true);
-    const c: Client = { ws, sub: null, peek: null, locked: locked || isLockedAuth(session?.id), alive: true, via, auth: session };
+    const c: Client = { ws, sub: null, peek: null, physLocked: locked || (!!session && lockedAuth.has(session.id)), locked: false, voiceUntil: elevation.until(session?.id), alive: true, via, auth: session };
+    c.locked = clientLocked(c);
     syncBuild(); // before this page joins: the others hear of a new build, and its hello carries the one on disk now
     clients.add(c);
     ws.on('pong', () => { c.alive = true; });
     ws.on('close', () => { clients.delete(c); inbox.gone(c); watch.dropAll(c, catalog); });
     const list = remember(catalog.list());
-    ws.send(JSON.stringify({ t: 'hello', locked: clientLocked(c), health: clientLocked(c) ? null : healthFor(c), workerPolicy: clientLocked(c) ? null : SANDBOX, sessions: list.filter((s) => canSee(c, s.id)), groups: groupList(), rate: engine.rate, defaultCwd: config.defaultCwd, via, publicOrigin: config.publicOrigin, pushKey: push.publicKey, compact: { pct: config.compactPct, tokens: config.compactTokens, quietMin: config.compactQuietMs / 60_000 }, router: config.routerCmd.length > 0, boss: boss(), names: { claude: config.claudeName, gemini: config.geminiName, heard: { claude: config.claudeHeard, gemini: config.geminiHeard } }, setups: crew.setups.list(), gemini: crew.gemini.families(), build: currentBuild }));
+    ws.send(JSON.stringify({ t: 'hello', locked: clientLocked(c), voicePasscode: passcodeStatus().configured, voiceUntil: c.voiceUntil, passcodePrompt: c.auth ? publicPrompt(pendingPrompts.get(c.auth.id)) : null, health: clientLocked(c) ? null : healthFor(c), workerPolicy: clientLocked(c) ? null : SANDBOX, sessions: list, groups: groupList(), rate: engine.rate, defaultCwd: config.defaultCwd, via, publicOrigin: config.publicOrigin, pushKey: push.publicKey, compact: { pct: config.compactPct, tokens: config.compactTokens, quietMin: config.compactQuietMs / 60_000 }, router: config.routerCmd.length > 0, boss: boss(), names: { claude: config.claudeName, gemini: config.geminiName, heard: { claude: config.claudeHeard, gemini: config.geminiHeard } }, setups: crew.setups.list(), gemini: crew.gemini.families(), build: currentBuild }));
     ws.on('message', async (data) => {
       if (closing) return; // unanswered: the page asks again, under the same ids, once it is back
       // A signed-in socket is only as good as its session, checked on every command.
@@ -823,7 +1007,7 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
       } catch (e: any) {
         reply({
           ok: false, error: e instanceof UserError ? e.message : `Internal error: ${e.message}`,
-          ambiguous: e instanceof UserError && e.ambiguous, confirm: e instanceof ConfirmError ? e.message : undefined,
+          ambiguous: e instanceof UserError && e.ambiguous, ...(e instanceof AnsweredError ? { alreadyAnswered: true } : {}), confirm: e instanceof ConfirmError ? e.message : undefined,
         });
         if (!(e instanceof UserError)) console.error(e);
       }
@@ -836,33 +1020,116 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
     try { routines = fs.readFileSync(config.lockedRoutines, 'utf8').replace(/^---\n[\s\S]*?\n---\n/, '').trim().slice(0, 9000); } catch { /* none */ }
     return routines ? `${LOCKED_NOTE}\n\n${routines}` : LOCKED_NOTE;
   };
-  /** Stored launch settings for a session (null = default). */
-  const launchOf = (sid: string): Launch => {
+  /** Launch settings for a session (null = default), as stored; `runLocked`: with the locked phone's limits, whatever mode it has stored. */
+  const launchOf = (sid: string, runLocked = false): Launch => {
     const p = prefs.get(sid);
-    return { model: p?.model ?? null, effort: p?.effort ?? null, mode: p?.perm_mode ?? null, ...(p?.worker_of ? { worker: true } : {}) };
+    return { model: p?.model ?? null, effort: p?.effort ?? null, mode: runLocked ? LOCKED : storedMode(p?.perm_mode), ...(p?.worker_of ? { worker: true } : {}) };
   };
-  /** How to start this session here: folder, name to hand to Claude, and its launch settings. */
-  const startOpts = (sid: string): StartOpts => {
+  /** How to start this session here: folder, name to hand to Claude, and its launch settings. `swapped`: what swapRuntime said. */
+  const startOpts = (sid: string, runLocked = false, swapped = false): StartOpts => {
     const v = catalog.view(sid);
     const p = prefs.get(sid);
     const has = !!catalog.transcriptPath(sid);
     return {
       resume: has, cwd: v?.cwd ?? p?.cwd ?? config.defaultCwd,
-      name: p?.name && p.name !== v?.claudeTitle ? p.name : null, launch: launchOf(sid),
+      name: p?.name && p.name !== v?.claudeTitle ? p.name : null, launch: launchOf(sid, runLocked),
       // A branch with no transcript yet starts as a copy of its parent; again, should the
       // process have died before the copy was written.
       fork: !has && p?.branch_of && p.branch_at ? { from: p.branch_of, at: p.branch_at } : null,
-      extra: () => extraFor(sid, !has),
+      extra: () => extraFor(sid, !has, runLocked, swapped),
     };
   };
-  /** Every note a launch gives Claude, as one: what a branch is, then the background pointer. */
-  const extraFor = async (sid: string, forking: boolean): Promise<Extra> => {
+  /**
+   * Every note a launch gives Claude, as one: what a branch is, then the background pointer. One for the locked phone gets that
+   * note alone: no client background, no setup's instruction, none of their environment. `swapped`: the chat's last process had
+   * those limits, and this one does not.
+   */
+  const extraFor = async (sid: string, forking: boolean, runLocked = false, swapped = false): Promise<Extra> => {
+    if (runLocked) return { note: lockedNote(), env: {} };
     const x = await context.launchExtra(sid);
     const parent = prefs.get(sid)?.branch_of;
-    const locked = prefs.get(sid)?.perm_mode === LOCKED ? lockedNote() : null;
+    const claude = readProviderState(config.dataDir, sid).provider !== 'gemini';
+    // Claude resumes with the locked note in its history; Gemini had it in a session of its own (provider.ts startGemini).
+    const unlocked = swapped && claude ? 'The phone is now unlocked; full tools are available again.' : null;
     // A saved setup's extra instruction: here for a Claude-run chat; a Gemini-run one gets it after its rule sheet (engine.ts launch).
-    const setup = prefs.get(sid)?.setup_prompt && readProviderState(config.dataDir, sid).provider !== 'gemini' ? crew.setupNote(prefs.get(sid)!.setup_prompt!) : null;
-    return { note: [locked, parent ? branchNote(parent, forking) : null, setup, x.note].filter(Boolean).join('\n\n') || null, env: x.env };
+    const setup = prefs.get(sid)?.setup_prompt && claude ? crew.setupNote(prefs.get(sid)!.setup_prompt!) : null;
+    return { note: [unlocked, parent ? branchNote(parent, forking) : null, setup, x.note].filter(Boolean).join('\n\n') || null, env: x.env };
+  };
+  /**
+   * Inside the session gate, before a message goes out: a process that does not run the way the message needs (with the locked
+   * phone's limits, or without) is stopped, and the send starts one that does. So is one from before shims said which it is.
+   * Refused while it is at work, whichever way: a phone never ends what the desk started, nor the desk what the phone did.
+   * True when a locked one made way for an unlocked one.
+   */
+  const swapRuntime = async (sid: string, runLocked: boolean): Promise<boolean> => {
+    const rt = engine.runtimes.get(sid);
+    if (!rt) return false;
+    if (rt.locked === runLocked) {
+      // One that may not ask for the unlock any more makes way for one that may. At work, it takes the message in as ever, and asks for nothing.
+      if (runLocked && rt.lockedToken === null && !atWork(rt) && !rt.bgTasks.length) await engine.stop(sid);
+      return false;
+    }
+    // No connection right now: what it is doing cannot be seen.
+    if (atWork(rt)) throw new UserError('That chat is busy right now. Wait for the current reply to finish and send again.');
+    // They are part of the process and would end with it.
+    if (rt.bgTasks.length) throw new UserError(`That chat still has background tasks running, and ${runLocked ? 'answering a locked phone' : 'continuing it'} would stop them. Wait for them to finish and send again.`);
+    await engine.stop(sid);
+    return rt.locked === true && !runLocked;
+  };
+  /** The same for a message the hub sends by itself, which always runs unlocked. A process that does not say how it runs is left as it is. */
+  const swapForHub = async (sid: string) => engine.runtimes.get(sid)?.locked === true && swapRuntime(sid, false);
+  /** The file a chat is read from: the hub's own record of one another provider has answered in is the whole chat, else Claude's transcript. */
+  const transcriptOf = (id: string): string | null => { const journal = journalPath(config.dataDir, id); return fs.existsSync(journal) ? journal : catalog.transcriptPath(id); };
+  /**
+   * Inside the session gate: a message of the owner's goes into this chat, with the locked phone's limits or without, in a
+   * process that runs that way. `still` throws once they may no longer send it so; asked again after every wait. `authId`: their sign-in.
+   * `answers`: it answers the question in transcript entry `ref`, and goes only while that is the chat's open one; `sending` is
+   * called right before it goes.
+   */
+  const sendInto = async (id: string, msg: { uuid: string; text: string; images: Image[] }, runLocked: boolean, still: () => void, authId?: string, answers?: { ref: string; sending?: () => void }): Promise<{ duplicate?: true }> => {
+    // Read from the file itself, the one the catalog goes by. A message just sent may not be in it yet: then the chat is at work.
+    const open = () => {
+      if (!answers) return;
+      const rt = engine.runtimes.get(id);
+      if (rt && atWork(rt)) throw new UserError('That chat is working right now. Try again when it stops.');
+      const file = transcriptOf(id);
+      if (!file || openQuestion(file)?.ref !== answers.ref) throw new AnsweredError();
+    };
+    const sendCheck = () => {
+      still();
+      const rt = engine.runtimes.get(id);
+      if (rt && rt.locked !== runLocked) throw new UserError('Chat runtime lock state changed. Send again.');
+    };
+    const conv = catalog.transcriptPath(id) ? await catalog.conv(id) : null;
+    still(); // reading the transcript was a wait
+    if (conv?.has(msg.uuid)) return { duplicate: true }; // a retry that already arrived
+    open(); // before a process is stopped or started for it
+    const st = readProviderState(config.dataDir, id);
+    if (runLocked && st.provider === 'codex' && (st.retryAt ?? Infinity) > Date.now()) throw new UserError('Codex runs this chat until Claude\'s limit resets, and it cannot be held to a locked phone\'s limits. Unlock your phone to use it, or start a new chat.');
+    if (!runLocked && prefs.get(id)?.perm_mode === LOCKED) { prefs.set(id, { perm_mode: null }); catalog.touch(id); } // from before locking was the phone's
+    const swapped = await swapRuntime(id, runLocked);
+    sendCheck(); // stopping it was a wait
+    await route(id, conv?.list ?? [], msg.text, msg.images.length, sendCheck);
+    sendCheck(); // switching the model was a wait
+    // Right before it is written, its process up: from then on this is the message a locked chat is answering, unless it is not alone.
+    const goes = () => {
+      sendCheck();
+      open();
+      answers?.sending?.();
+      if (!runLocked) return;
+      const had = activeLockedTurns.get(id), rt = engine.runtimes.get(id);
+      if (had) had.ambiguous = true;
+      else if (authId) activeLockedTurns.set(id, { uuid: msg.uuid, authId, text: msg.text, at: Date.now(), ambiguous: !rt || atWork(rt) });
+    };
+    const say = () => engine.send(id, msg, startOpts(id, runLocked, swapped), goes);
+    // To a worker that waits to be tried again: this message takes over. A command (/compact) does none of the work.
+    try { await (msg.text.trim().startsWith('/') ? say() : retrier.handOffToFollowUp(id, msg.uuid, retrySettle(id), say)); }
+    catch (e) {
+      if (!(e instanceof UserError && e.ambiguous) && activeLockedTurns.get(id)?.uuid === msg.uuid) activeLockedTurns.delete(id); // it never got there
+      throw e;
+    }
+    prefs.seen(id, Date.now());
+    return {};
   };
   /** A model or effort for this session: to the running process first (once claude confirms), then the launch settings. */
   const setLaunch = async (sid: string, what: 'model' | 'effort', v: string | null) => {
@@ -881,8 +1148,9 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
   /** A message the hub wrote, sent through the same gate and launch settings as one the owner typed. Never into an archived chat. What it is goes on record under its message id first. */
   const inject = (id: string, text: string, origin: MessageOrigin, uuid: string = crypto.randomUUID()) => own.exclusive(id, async () => {
     if (prefs.get(id)?.archived) throw new UserError('That chat is archived.');
+    const swapped = await swapForHub(id);
     origins.put({ uuid, session_id: id, kind: origin.kind, source_session: origin.sourceSession ?? null, task_id: origin.taskId ?? null });
-    await retrier.handOffToFollowUp(id, uuid, retrySettle(id), () => engine.send(id, { uuid, text, images: [] }, startOpts(id)));
+    await retrier.handOffToFollowUp(id, uuid, retrySettle(id), () => engine.send(id, { uuid, text, images: [] }, startOpts(id, false, swapped)));
   });
   /** The coder's model and effort: the model sheet's executor stage, read fresh; with no sheet set, the two settings. Never guessed. */
   const executor = async () => {
@@ -928,13 +1196,15 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
         // Counted and created with no wait between, so two starts at once cannot both slip under the limit.
         if (workerRows(sid).length >= crew.MAX_WORKERS) throw new UserError(`This chat already has ${crew.MAX_WORKERS} workers. Archive one before starting another.`);
         const parent = prefs.get(sid);
-        // Its limits are the phone's: a worker could run commands. (It is given no boss tools either, engine.ts.)
-        if (parent?.perm_mode === LOCKED) throw new UserError('A locked phone chat cannot start workers.');
+        // A worker could run commands, so never from a process with the locked phone's limits (it is given no boss tools either,
+        // engine.ts), nor from one not known to be without them.
+        const limits = engine.runtimes.get(sid)?.locked;
+        if (limits !== false) throw new UserError(limits ? 'A chat answering the locked phone cannot start workers.' : 'This chat\'s process does not say whether it runs with the locked phone\'s limits, so it cannot start workers. The next message the owner sends here starts one that does.');
         const id = crypto.randomUUID();
         const cwd = parent?.cwd || config.defaultCwd;
         const title = (said(a.title, 100) || task.split('\n')[0].slice(0, 100));
         prefs.set(id, { created_by: 'ui', created_at: Date.now(), seen_at: Date.now(), cwd, name: title, group_id: parent?.group_id ?? null,
-          model, effort, route_pin: 1, perm_mode: parent?.perm_mode ?? null, worker_of: sid, setup_prompt: setup?.prompt || null });
+          model, effort, route_pin: 1, perm_mode: storedMode(parent?.perm_mode), worker_of: sid, setup_prompt: setup?.prompt || null });
         catalog.addDir(projectDirFor(cwd));
         catalog.touch(id); catalog.touch(sid);
         try { await hand(id, sid, crew.workerBrief(task)); } catch (e) {
@@ -1021,11 +1291,13 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
     if (!told(p.parent) || !stillAsked(p)) return;
     await own.exclusive(p.parent, async () => {
       if (!told(p.parent)) return;
+      if (engine.runtimes.get(p.parent)?.locked && (isBusy(p.parent) || engine.runtimes.get(p.parent)!.conn === null)) throw new Later('Answering the locked phone');
+      const swapped = await swapForHub(p.parent);
       if ((await freshConv(p.parent))?.has(p.nid) || !told(p.parent) || !stillAsked(p)) return;
       origins.put({ uuid: p.nid, session_id: p.parent, kind: 'worker_result', source_session: p.worker || null, task_id: p.taskId });
       // Starting the parent can take a while: a question is looked at once more right before the note goes.
       const check = p.requestId ? () => { if (!told(p.parent) || !stillAsked(p)) throw new AttentionStale(); } : undefined;
-      try { await engine.send(p.parent, { uuid: p.nid, text: p.notice, images: [] }, startOpts(p.parent), check); }
+      try { await engine.send(p.parent, { uuid: p.nid, text: p.notice, images: [] }, startOpts(p.parent, false, swapped), check); }
       catch (e) { if (!(e instanceof AttentionStale)) throw e; }
     });
   }, { limit: () => 4, retry: [2_000, 60_000], group: (p) => p.parent });
@@ -1033,11 +1305,12 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
   effects.handle('heartbeat', async (p) => {
     await own.exclusive(p.sid, async () => {
       if ((await freshConv(p.sid))?.has(p.uuid)) { crew.heartbeats.postpone(p.sid, p.rev, Date.now()); return; }
+      const swapped = quiet(p.sid) && await swapForHub(p.sid);
       const hb = crew.heartbeats.get(p.sid); // read after the wait: from here to the send there is none
       if (!told(p.sid) || !hb || (hb.rev ?? '') !== p.rev || Date.now() >= p.until) return;
       if (!quiet(p.sid)) throw new Later('Session is busy');
       origins.put({ uuid: p.uuid, session_id: p.sid, kind: 'heartbeat' });
-      await engine.send(p.sid, { uuid: p.uuid, text: p.text, images: [] }, startOpts(p.sid));
+      await engine.send(p.sid, { uuid: p.uuid, text: p.text, images: [] }, startOpts(p.sid, false, swapped));
       crew.heartbeats.postpone(p.sid, p.rev, Date.now());
     });
   }, { limit: () => 4, retry: [5_000, 60_000], group: (p) => p.sid });
@@ -1095,10 +1368,12 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
       if (isBusy(p.worker) || rt?.pending.size || rt?.state === 'starting' || rt?.state === 'stopping') throw new Later('Worker is busy');
       // Background tasks are waited for as a finish waits for them, and no longer: one that never ends must not hold the retry back for good.
       if (workingBg(p.worker).length && Date.now() < r.nextAt + crew.BG_SETTLE_MS) throw new Later('Worker is busy');
+      const swapped = await swapForHub(p.worker);
+      if (!mine()) return; // stopping it was a wait
       origins.put({ uuid: p.attemptUuid, session_id: p.worker, kind: 'worker_assignment', source_session: p.parent, task_id: r.taskUuids[0] });
       // Marked right before it is written: whoever stops the worker from then on stops a turn, not a retry that waits.
       const check = () => { if (!mine()) throw new RetryStale(); retrier.markInFlight(p.worker, p.rev); };
-      try { await engine.send(p.worker, { uuid: p.attemptUuid, text: p.text, images: [] }, startOpts(p.worker), check); }
+      try { await engine.send(p.worker, { uuid: p.attemptUuid, text: p.text, images: [] }, startOpts(p.worker, false, swapped), check); }
       catch (e) {
         if (e instanceof RetryStale) return;
         if (mine()) free(); // not written, as another process took the worker meanwhile
@@ -1255,22 +1530,38 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
     const level = effort ? (effort.value ? ` at effort ${effort.value}` : ', at its default effort') : '';
     try {
       for (const s of steps) await setLaunch(sid, s.what, s.value);
-      broadcast({ t: 'notice', id: sid, level: 'info', text: `Fable has room again (${fable.why}). This chat is back on Fable${level}.` }, (c) => canSee(c, sid));
+      broadcast({ t: 'notice', id: sid, level: 'info', text: `Fable has room again (${fable.why}). This chat is back on Fable${level}.` });
       console.log(`${tag}: back on ${steps.at(-1)!.value}${level}; ${fable.why}`);
     } catch (e) {
-      broadcast({ t: 'notice', id: sid, level: 'error', text: `Fable has room again, but the switch back failed: ${(e as Error).message} It is tried again with the next message.` }, (c) => canSee(c, sid));
+      broadcast({ t: 'notice', id: sid, level: 'error', text: `Fable has room again, but the switch back failed: ${(e as Error).message} It is tried again with the next message.` });
       console.log(`${tag}: the switch back failed: ${(e as Error).message}`);
     }
+  };
+  /** Puts auto-pick's choice in force, says so in the log and keeps it as the chat's note. A switch that fails is only said: the message goes out on what the chat runs. */
+  const switchTo = async (sid: string, cur: { model: string; effort: string | null }, d: { model: string; effort: string; why: string }, same: boolean, detail: string) => {
+    let note = `${d.model} · ${d.effort}: ${d.why}`;
+    try {
+      if (!same) await setLaunch(sid, 'model', d.model);
+      if (cur.effort !== d.effort) await setLaunch(sid, 'effort', d.effort);
+    } catch (e) {
+      note = `Auto-pick chose ${d.model} · ${d.effort} but the switch failed: ${(e as Error).message}`;
+    }
+    console.log(`auto-pick ${sid.slice(0, 8)}: ${cur.model || 'default'}/${cur.effort ?? 'default'} -> ${d.model}/${d.effort}${detail}`);
+    prefs.set(sid, { route_note: note });
+    catalog.touch(sid);
   };
   /**
    * Auto-pick, inside the session gate right before a message goes out: the judge's model and
    * effort become the session's (see router.ts). Leaves the session alone when the owner picked
    * by hand, it is on Codex, held by a terminal or busy (a message sent mid-turn joins the running
    * turn), or the judge cannot say. Never holds the message back: it goes out on whatever claude confirmed.
+   * A chat Gemini runs stays on Neon and gets only its level picked (router.ts decideGemini), a small spoken command with no
+   * judge at all.
    */
   const route = async (sid: string, items: Item[], text: string, pictures: number, live: () => void) => {
     const p = prefs.get(sid), v = catalog.view(sid);
-    if ((v?.provider ?? 'claude') !== 'claude' || v?.where === 'terminal' || text.trim().startsWith('/')) return;
+    const gemini = v?.provider === 'gemini';
+    if ((!gemini && (v?.provider ?? 'claude') !== 'claude') || v?.where === 'terminal' || text.trim().startsWith('/')) return;
     const settled = () => !engine.runtimes.has(sid) || engine.isSettled(sid);
     if (!settled()) return;
     const at = () => {
@@ -1282,7 +1573,18 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
     const standing = () => router.fableState(engine.rate, (info, t) => engine.noteRate(info, t));
     // A pin is the owner's: the one thing done for it is to undo the Fable fallback once Fable has room.
     if (p?.route_pin) { await backToPin(sid, at, settled, standing, live); return; }
-    if (!config.routerCmd.length) return;
+    const judged = config.routerCmd.length > 0;
+    if (gemini) {
+      const pk = router.fastLightVoice(text, pictures) ?? (judged ? await router.judge(router.promptFor(items, text, pictures)) : null);
+      live(); // the judge was a wait
+      if (prefs.get(sid)?.route_pin || !settled()) return;
+      // The stored family: the process reports a full id, level included.
+      const cur = { model: prefs.get(sid)?.model ?? '', effort: at().effort };
+      const d = router.decideGemini(pk, cur, { text });
+      await switchTo(sid, cur, d, cur.model === d.model, pk ? ` (rated ${pk.model}/${pk.effort})` : ' (no rating)');
+      return;
+    }
+    if (!judged) return;
     let pk = await router.judge(router.promptFor(items, text, pictures));
     live(); // the judge was a wait
     // Voice has a floor even when the judge cannot say: the current model, raised to it.
@@ -1299,29 +1601,21 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
     const ctx = rt ? (rt.ctx && !rt.ctxStale ? rt.ctx.used : null) : catalog.transcriptPath(sid) || p?.branch_of ? null : 0;
     // Then the ceiling (router.CEILING): the most auto-pick may choose, whatever the message was rated.
     const d = router.cap(router.decide(pk, cur, { text, ctx, fable }), pk);
-    let note = `${d.model} · ${d.effort}: ${d.why}`;
-    try {
-      if (!router.sameModel(cur.model, d.model)) await setLaunch(sid, 'model', d.model);
-      if (cur.effort !== d.effort) await setLaunch(sid, 'effort', d.effort);
-    } catch (e) {
-      note = `Auto-pick chose ${d.model} · ${d.effort} but the switch failed: ${(e as Error).message}`;
-    }
-    console.log(`auto-pick ${sid.slice(0, 8)}: ${cur.model || 'default'}/${cur.effort ?? 'default'} -> ${d.model}/${d.effort}, context ${ctx ?? '?'} tokens (judge said ${pk.model}/${pk.effort}${fable ? `; ${fable.why}` : ''})`);
-    prefs.set(sid, { route_note: note });
-    catalog.touch(sid);
+    await switchTo(sid, cur, d, router.sameModel(cur.model, d.model), `, context ${ctx ?? '?'} tokens (judge said ${pk.model}/${pk.effort}${fable ? `; ${fable.why}` : ''})`);
   };
 
   async function handle(c: Client, m: any): Promise<object> {
     const id = m.id;
     const signedIn = () => { if (c.auth && !auth.stillValid(c.auth)) { c.ws.close(4401, 'signed out'); throw new UserError('Signed out'); } };
-    // While the phone is locked, only chats started locked, whatever its page has open or remembers. An id no chat has yet
-    // may be started (and watched: the page opens it first), and leaving a chat is always fine.
+    // A locked phone sees every chat and may talk to any; what it says there runs with its limits ('send'). It changes
+    // nothing else, and stops only what runs with those limits: never a job from the desk, nor one that may be.
     const unlocked = () => {
-      if (!c.locked || ['unsub', 'unpeek', 'seen'].includes(m.t)) return;
-      const p = m.t === 'takeoverAll' ? undefined : prefs.get(id);
-      const free = ['new', 'sub', 'more'].includes(m.t) && !catalog.view(id) && p?.created_by !== 'ui';
-      if (p?.perm_mode !== LOCKED && !free) throw new UserError('Unlock your phone to use this chat.');
-      if (m.t === 'branch') throw new UserError('Unlock your phone to branch a chat.');
+      if (!clientLocked(c) || LOCKED_OK.has(m.t)) return;
+      if (m.t === 'interrupt' || m.t === 'stop') {
+        if (engine.runtimes.get(id)?.locked === true) return;
+        throw new UserError('Unlock your phone to stop this chat.');
+      }
+      throw new UserError(`Unlock your phone to ${(Object.hasOwn(LOCKED_NO, m.t) && LOCKED_NO[m.t]) || 'do that'}.`);
     };
     // Re-checked after every wait and right before anything happens: a queued command from a device removed
     // meanwhile, or from a phone locked meanwhile, never runs.
@@ -1330,11 +1624,82 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
     // The page inside the phone app: its message list, and how a reply went (see inbox.ts).
     if (m.t === 'inbox') { signedIn(); return inbox.fromPhone(c, (msg) => c.ws.readyState === WebSocket.OPEN && (c.ws.send(JSON.stringify(msg)), true), m); }
     if (m.t === 'inboxResult') { signedIn(); inbox.result(m); return {}; }
-    // The phone app's page says whether its phone is locked: a locked phone opens no worker drawer and reaches no
-    // chat but the ones started locked (unlocked, canSee). What such a chat may do is held by its LOCKED mode, not by this.
+    if (m.t === 'ping') { signedIn(); return { pong: true }; } // a page back from sleep asks whether its line still works (web/src/store.ts)
+    // The phone app's page says whether its phone is locked: a locked phone opens no worker drawer and changes nothing
+    // (unlocked). What a chat may do for it is held by the LOCKED mode its process runs in, not by this.
     if (m.t === 'lock') {
       signedIn();
-      if (c.auth) setAuthLocked(c.auth.id, m.on === true); else setLocked([c], m.on === true);
+      if (c.auth) setAuthLocked(c.auth.id, m.on === true); else { c.physLocked = m.on === true; syncPages([c]); }
+      return {};
+    }
+    // The passcode said to a locked phone's page: it works as if unlocked until its time is up, they say to lock, or the phone reports in again.
+    if (m.t === 'voiceUnlock') {
+      signedIn();
+      const authId = c.auth?.id;
+      if (!authId) throw new UserError(c.via === 'public' ? 'Sign in to unlock by voice.' : 'Voice unlock is for signed-in phone sessions.');
+      if (!physicallyLocked(c)) throw new UserError('Your phone is not locked.');
+      syncPasscode(); // one the command just changed ends what the last one opened, not what this opens
+      const ask = Symbol();
+      checking.set(ask, authId);
+      let ttlMin: number;
+      try {
+        const v = await verifyPasscode(m.phrase, authId);
+        signedIn(); // checking it was a wait
+        if (!v.ok) {
+          if (lockedUntil(authId)) clearPrompt(authId); // one that cannot be answered any more
+          const sec = v.retryAfterSec ?? 0;
+          throw new UserError(v.reason === 'unconfigured' ? 'No voice passcode is set. Set one under Phone and other devices.'
+            : v.reason === 'locked_out' ? `Too many wrong tries. Try again in ${sec > 90 ? `${Math.ceil(sec / 60)} minutes` : `${sec} seconds`}.`
+              : v.reason === 'busy' ? 'Busy, try again.' : 'That passcode is not right.');
+        }
+        // The phone reported in, the passcode changed or the line dropped meanwhile.
+        if (!checking.has(ask) || c.ws.readyState !== WebSocket.OPEN) throw new UserError('The lock changed meanwhile. Say it again.');
+        ttlMin = v.ttlMin;
+      } finally { checking.delete(ask); }
+      const prompt = pendingPrompts.get(authId), open = elevation.until(authId);
+      // Said twice (on two pages, say): it is open already, and what they asked is on its way under that. A new unlock would call it off.
+      if (prompt?.resuming && open !== null) return prompt.id === m.promptId ? { ...await prompt.resumed, voiceUntil: elevation.until(authId) } : { voiceUntil: open, resumed: false };
+      const until = elevation.grant(authId, ttlMin * 60_000, syncAuth), gen = elevation.currentGen(authId);
+      syncAuth(authId);
+      if (!prompt || prompt.id !== m.promptId || prompt.expiresAt <= Date.now() || !validId(m.resumeUuid) || origins.get(m.resumeUuid)) {
+        clearPrompt(authId); // it is open now: nothing is left to ask for
+        return { voiceUntil: until, resumed: false };
+      }
+      // They were asked for it: what they had asked goes on, now without the limits, under the id their page waits for. Only while the
+      // phone is open by this very passcode, and in the chat it was asked in, once the reply that asked for it has ended.
+      prompt.resuming = true;
+      const still = () => {
+        signedIn();
+        if (elevation.currentGen(authId) !== gen || clientLocked(c)) throw new UserError('Phone locked before continuing.');
+        if (pendingPrompts.get(authId) !== prompt) throw new UserError('Unlocked, and the request was cancelled.');
+      };
+      const goOn = async (): Promise<Resumed> => {
+        try {
+          engine.noteUser(prompt.sid);
+          await own.exclusive(prompt.sid, async () => {
+            const quiet = await quietWithin(prompt.sid, RESUME_WAIT_MS);
+            still();
+            if (!quiet) throw new UserError('Unlocked, but the previous reply is still finishing. Ask again.');
+            await sendInto(prompt.sid, { uuid: m.resumeUuid, text: `Phone unlocked by voice passcode. Carry out the owner's previous request now:\n\n${prompt.text}`, images: [] }, false, still);
+          });
+          return { voiceUntil: until, resumed: true, sid: prompt.sid, resumeUuid: m.resumeUuid };
+        } catch (e) {
+          if (!(e instanceof UserError)) console.error(e);
+          const unknown = e instanceof UserError && e.ambiguous; // it may have arrived: their page goes on waiting for the answer
+          return { voiceUntil: elevation.until(authId), resumed: false, ...(unknown ? { resumeUnknown: true, sid: prompt.sid, resumeUuid: m.resumeUuid } : {}), resumeError: e instanceof UserError ? e.message : `Internal error: ${(e as Error).message}` };
+        } finally { clearPrompt(authId, prompt.id); }
+      };
+      return prompt.resumed = goOn();
+    }
+    if (m.t === 'voiceLock') {
+      signedIn();
+      if (c.auth && endVoice(c.auth.id)) syncAuth(c.auth.id);
+      return { locked: clientLocked(c) };
+    }
+    // They do not want what the passcode was asked for.
+    if (m.t === 'passcodeCancel') {
+      signedIn();
+      if (c.auth) clearPrompt(c.auth.id, typeof m.promptId === 'string' ? m.promptId : undefined);
       return {};
     }
     // The System health panel: one owed delivery tried now, a worker's retry called off, one crash taken off the list, and the Gemini rule sheet rewritten.
@@ -1423,8 +1788,10 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
         return {};
       case 'send':
       case 'new': {
-        const mode = c.locked ? LOCKED : m.mode; // a locked phone starts locked chats only, whatever its page asked for
+        const wasLocked = clientLocked(c);
+        const mode = wasLocked ? null : storedMode(m.mode); // being locked is the phone's, never kept with the chat
         const text = typeof m.text === 'string' ? m.text.slice(0, 400_000) : '';
+        const noCommand = () => { if (text.trim().startsWith('/') && clientLocked(c)) throw new UserError('Commands are off while your phone is locked.'); };
         const images: Image[] = (Array.isArray(m.images) ? m.images : []).slice(0, 8).map((im: any) => {
           if (!IMAGE_TYPES.has(im?.media_type) || typeof im.data !== 'string') throw new UserError('Unsupported image');
           if (im.data.length > 7_000_000) throw new UserError('Image over 5 MB');
@@ -1439,10 +1806,11 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
         if (!text.trim() && !images.length && !attached.length) throw new UserError('Nothing to send');
         // The files go as lines naming where each one is saved (files.ts); the conversation shows them as cards.
         const sent = [text, files.fileNote(attached)].filter(Boolean).join('\n\n');
+        noCommand();
         // /clear moves the process to a brand-new conversation id; New does the same thing visibly.
-        if (text.trim().startsWith('/') && (prefs.get(id)?.perm_mode === LOCKED || mode === LOCKED)) throw new UserError('Commands are off in a chat started on the locked phone.');
         if (/^\/clear\b/.test(text.trim())) throw new UserError('/clear starts a new conversation. Use New instead; this one stays in the list.');
         if (!validId(m.uuid)) throw new UserError('Bad message id');
+        if (m.expectedRef !== undefined && !validId(m.expectedRef)) throw new UserError('Bad question id');
         if (origins.get(m.uuid)) throw new UserError('That message id is reserved.'); // one Switchboard sent under: their words never pass as a notice
         // The client picks the session id for a new session, so an uncertain first send can
         // be retried under the same id; creating twice is a no-op.
@@ -1450,16 +1818,22 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
         if (m.t === 'new' && prefs.get(id)?.created_by !== 'ui') {
           if (catalog.view(id)) throw new UserError('That session id is already in use');
           // The background this session starts with is fixed here, for good: see context.ts.
-          const ctx = mode === LOCKED ? null : await context.pick(m.contextId); // a locked chat starts with no client background
+          const ctx = wasLocked ? null : await context.pick(m.contextId); // a locked phone attaches no client background
           live(); // asking for the list was a wait
           // Looked up again: during that wait the same new session may have arrived a second
           // time, and the first one in decides what it is (its background above all).
           if (prefs.get(id)?.created_by !== 'ui') {
             // Asked for unlocked, and the phone locked during that wait: neither that chat nor its background is made now.
-            if (c.locked && mode !== LOCKED) throw new UserError('Phone locked before this chat started. Send again to start a locked chat.');
+            if (!wasLocked && clientLocked(c)) throw new UserError('Phone locked before this chat started. Send again to start it while locked.');
             const name = typeof m.name === 'string' && m.name.trim() ? m.name.trim().slice(0, 120) : null;
             let gid = m.groupId && groups.get(String(m.groupId)) ? String(m.groupId) : null;
-            const by = bossFor(boss(), mode, router.isVoice(text), m.boss, canPickBoss(c.via, m.contextId)); // who runs this chat, for good
+            const by = bossFor(boss(), wasLocked ? LOCKED : mode, router.isVoice(text), m.boss, canPickBoss(c.via, m.contextId), called(text)); // who runs this chat, for good
+            // Named in its words, by a page that did not know that and filled in the other boss's model: their own default, Auto, which
+            // takes no level along. A model that is their own was picked for them, and is kept with its level.
+            const his = m.model === 'auto' || (by === 'gemini' ? geminiFamily(m.model) !== null : (MODELS as readonly string[]).includes(m.model));
+            const model = by !== boss() && by !== m.boss && !his ? 'auto' : m.model;
+            // Left to auto-pick: asked for, or nothing picked where auto-pick runs (a spoken chat gets its fast half even without a judge).
+            const autoGemini = model === 'auto' || (!model && !m.effort && (config.routerCmd.length > 0 || router.isVoice(text)));
             // A chat that starts by voice gets its own group, unless one was picked for it.
             if (!gid && router.isVoice(text)) {
               const v = voiceGroup(by); // each boss's voice chats go in its own group
@@ -1471,14 +1845,14 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
               group_by: m.groupId && gid ? 'owner' : null, // picked on New session = their own choice
               // Auto (per message) leaves model and effort to auto-pick; anything chosen here pins them.
               // Under Gemini the pick is one of its families and levels; anything else (a Claude name from an older page or another app) means its default.
-              ...(by === 'gemini' ? { model: geminiFamily(m.model), effort: GEMINI_EFFORTS.includes(m.effort) ? m.effort : null, route_pin: 1 }
-                : m.model === 'auto' ? { model: null, effort: null, route_pin: 0 } : { model: pick(MODELS, m.model, 'model'), effort: pick(EFFORTS, m.effort, 'effort'), route_pin: 1 }),
+              ...(by === 'gemini' ? autoGemini ? { model: router.NEON, effort: null, route_pin: 0 } : { model: geminiFamily(model), effort: GEMINI_EFFORTS.includes(m.effort) ? m.effort : null, route_pin: 1 }
+                : model === 'auto' ? { model: null, effort: null, route_pin: 0 } : { model: pick(MODELS, model, 'model'), effort: pick(EFFORTS, m.effort, 'effort'), route_pin: 1 }),
               perm_mode: pick(MODES, mode, 'permission mode'),
               context_id: ctx?.id ?? null, context_name: ctx?.name ?? null,
-              // Started from a saved setup (crew.ts): its extra instruction stays with the chat. Never a locked chat.
-              setup_prompt: (mode !== LOCKED && typeof m.setupId === 'string' && crew.setups.list().find((s) => s.id === m.setupId && s.boss === by)?.prompt) || null,
+              // Started from a saved setup (crew.ts): its extra instruction stays with the chat. Never from a locked phone.
+              setup_prompt: (!wasLocked && typeof m.setupId === 'string' && crew.setups.list().find((s) => s.id === m.setupId && s.boss === by)?.prompt) || null,
             });
-            // Made under Gemini as boss, or called by its name: this chat is Gemini's for good (engine.ts launch reads this record), one started on the locked phone too.
+            // Made under Gemini as boss, or called by its name (spoken or typed): this chat is Gemini's for good (engine.ts launch reads this record), from a locked phone too.
             if (by === 'gemini') atomicJson(statePath(config.dataDir, id), { provider: 'gemini' });
             catalog.addDir(projectDirFor(config.defaultCwd));
             catalog.touch(id);
@@ -1489,16 +1863,13 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
           // One gate per session for the whole send, so a move to or from a terminal can
           // never interleave with it.
           return await gated(async () => {
-            const conv = catalog.transcriptPath(id) ? await catalog.conv(id) : null;
-            live(); // reading the transcript was a wait
-            if (conv?.has(m.uuid)) return { duplicate: true }; // a retry that already arrived
-            await route(id, conv?.list ?? [], sent, images.length, live);
-            live(); // switching the model was a wait
-            const say = () => engine.send(id, { uuid: m.uuid, text: sent, images }, startOpts(id), live);
-            // To a worker that waits to be tried again: this message takes over. A command (/compact) does none of the work.
-            await (sent.trim().startsWith('/') ? say() : retrier.handOffToFollowUp(id, m.uuid, retrySettle(id), say));
-            prefs.seen(id, Date.now());
-            return {};
+            // The phone as it is now, its turn come, says how this runs. Should that change before the message is written, it is not.
+            const runLocked = clientLocked(c);
+            noCommand();
+            const sameLock = () => { signedIn(); if (clientLocked(c) !== runLocked) throw new UserError('Phone lock state changed before this message was sent. Send again.'); };
+            // A new chat's page hears who runs it, as recorded: the switch may have moved since it asked.
+            const runs = m.t === 'new' ? { boss: readProviderState(config.dataDir, id).provider === 'gemini' ? 'gemini' : 'claude' } : {};
+            return { ...await sendInto(id, { uuid: m.uuid, text: sent, images }, runLocked, sameLock, c.auth?.id, m.expectedRef ? { ref: m.expectedRef } : undefined), ...runs };
           });
         } catch (e) {
           // A new session that definitely never started is tucked away under Archived.
@@ -1541,7 +1912,7 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
         // (the parent is untouched, and transcripts are Claude's files).
         prefs.set(m.newId, {
           created_by: 'ui', created_at: now, seen_at: now, cwd: v.cwd, group_id: v.groupId, archived: 1,
-          model: p?.model ?? null, effort: p?.effort ?? null, perm_mode: p?.perm_mode ?? null,
+          model: p?.model ?? null, effort: p?.effort ?? null, perm_mode: storedMode(p?.perm_mode),
           context_id: p?.context_id ?? null, context_name: p?.context_name ?? null, branch_of: id, branch_at: at, route_pin: p?.route_pin ?? null,
           setup_prompt: p?.setup_prompt ?? null,
         });
@@ -1555,6 +1926,11 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
       case 'interrupt': {
         live();
         const rt = engine.runtimes.get(id);
+        if (rt?.locked) { // what was stopped asks for no passcode; what goes on after one they have said already is not stopped by this
+          rt.lockedToken = null;
+          activeLockedTurns.delete(id);
+          dropPromptsOf(id);
+        }
         if (!rt && crew.retries.get(id)?.state !== 'waiting') { await engine.interrupt(id); return {}; } // refused there, with nothing put on record
         const cancelled = retrier.cancelStopped(id, retrySettle(id));
         if (!cancelled || (rt && (rt.turn || rt.inFlight > 0 || rt.userCids.size > 0))) await engine.interrupt(id);
@@ -1645,16 +2021,19 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
         catalog.touch(id);
         return {};
       case 'mode': {
-        if (m.mode === LOCKED || prefs.get(id)?.perm_mode === LOCKED) throw new UserError('A chat started on the locked phone keeps its limits. Start a new chat for everything else.');
+        if (m.mode === LOCKED) throw new UserError('Only your phone being locked puts a chat in that mode.');
         // Plan mode is a live toggle only: claude leaves it by itself once a plan is approved.
+        // A process that still has the locked phone's limits keeps them to its end: the next message starts another.
+        const limited = () => engine.runtimes.get(id)?.locked === true;
         if (m.mode === 'plan') {
+          if (limited()) throw new UserError('This chat last answered your locked phone. Send it a message first, then switch to plan mode.');
           await gated(() => engine.control(id, { subtype: 'set_permission_mode', mode: 'plan' }));
           return {};
         }
         const mode = pick(MODES, m.mode, 'permission mode') ?? DEFAULT_MODE;
         await gated(async () => {
           const save = () => { prefs.set(id, { perm_mode: mode === DEFAULT_MODE ? null : mode }); catalog.touch(id); };
-          if (engine.runtimes.has(id)) await engine.control(id, { subtype: 'set_permission_mode', mode: mode === 'manual' ? 'default' : mode }, save);
+          if (engine.runtimes.has(id) && !limited()) await engine.control(id, { subtype: 'set_permission_mode', mode: mode === 'manual' ? 'default' : mode }, save);
           save();
         });
         catalog.touch(id);
@@ -1681,12 +2060,11 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
         return {};
       }
       case 'terminal': {
-        if (prefs.get(id)?.perm_mode === LOCKED) throw new UserError('A chat started on the locked phone stays here: a terminal could run commands.');
         if (fs.existsSync(journalPath(config.dataDir, id))) throw new UserError('Continue this mixed-provider conversation here so its full handoff history is preserved.');
         const v = catalog.view(id);
         // The cut (--resume-session-at) exists in headless mode only: a branch opens in a terminal once it has a transcript of its own.
         if (prefs.get(id)?.branch_of && !catalog.transcriptPath(id)) throw new UserError('Send one message here first; then it can open in a terminal.');
-        await own.openInTerminal(id, v?.cwd ?? config.defaultCwd, () => launchOf(id), () => extraFor(id, false), live);
+        await own.openInTerminal(id, v?.cwd ?? config.defaultCwd, () => launchOf(id), () => extraFor(id, false, false, engine.runtimes.get(id)?.locked === true), live);
         return {};
       }
     }
@@ -1706,6 +2084,8 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
   const stopTimers = () => {
     for (const t of [crewTimer, authTimer, buildWatch, pingTimer]) clearInterval(t);
     settler.dispose();
+    clearPrompts();
+    elevation.dispose();
     effects.stop();
   };
   server.on('close', () => { closing = true; stopTimers(); endHealth(); });

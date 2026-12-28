@@ -419,6 +419,7 @@ export const effectsDb = {
 export const meta = {
   get: (k: string) => (db.prepare('SELECT v FROM meta WHERE k = ?').get(k) as { v: string } | undefined)?.v,
   set: (k: string, v: string) => db.prepare('INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)').run(k, v),
+  remove: (k: string) => db.prepare('DELETE FROM meta WHERE k = ?').run(k),
 };
 
 // Sessions finished before the first run count as read; only later replies raise "unread".

@@ -12,6 +12,17 @@ export const nextLockState = (cur: { locked: boolean; gen: number }, locked: boo
 export const reconcileServerLock = (hasPhoneBridge: boolean, cur: { locked: boolean; gen: number }, serverLocked: boolean) =>
   hasPhoneBridge ? { ...cur, changed: false } : nextLockState(cur, serverLocked);
 
+/**
+ * What the server's word on the lock ('lock') means inside the phone app: the page's state from it, or null when it says nothing new.
+ * The app alone says whether the phone is locked (`device`); the server can only open that lock for a while, by the spoken
+ * passcode, and end that again. `asked`: the page has told the server how the phone stands and has no answer yet, so this word is from before.
+ */
+export const phoneLockFrom = (device: boolean, asked: boolean, m: { on?: unknown; voiceUntil?: unknown }): { locked: boolean; voiceUntil: number | null } | null => {
+  if (!device || asked) return null;
+  if (m.on !== false) return { locked: true, voiceUntil: null };
+  return typeof m.voiceUntil === 'number' ? { locked: false, voiceUntil: m.voiceUntil } : null;
+};
+
 /** True when a protected panel opened at `openedGen` must shut (locked now, or locked and unlocked again since opening, even if batched). */
 export const shouldShutOnLock = (locked: boolean, lockGen: number, openedGen: number) => locked || lockGen !== openedGen;
 

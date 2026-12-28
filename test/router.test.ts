@@ -271,24 +271,35 @@ test('a bounce reported while a check is in flight is the latest word: the check
   assert.equal(calls, 3);
 });
 
-test('decide: a voice message is at xhigh or above, unless the owner says no thinking is needed', () => {
+test('decide: a voice message that is real work is at Opus xhigh or above; one the judge rated light stays as rated', () => {
   const tail = '\n\n(Sent by voice. The first lines of your reply are read aloud.)';
   const v = { text: `I'm just testing this${tail}`, ctx: 1000, fable: null };
   const cur = { model: 'claude-opus-5-5', effort: null };
-  assert.deepEqual(decide(pick('haiku', 'low'), cur, v), { model: 'opus', effort: 'xhigh', why: 'w' });
-  assert.deepEqual(decide(pick('sonnet', 'low'), cur, v), { model: 'opus', effort: 'xhigh', why: 'w' });
+  // Rated light by the judge (the owner, 2026-12-24): banter and simple commands are answered as such.
+  assert.deepEqual(decide(pick('haiku', 'low'), cur, v), { model: 'sonnet', effort: 'low', why: 'w' });
+  assert.deepEqual(decide(pick('sonnet', 'low'), cur, v), { model: 'sonnet', effort: 'low', why: 'w' });
+  assert.deepEqual(decide(pick('sonnet', 'medium'), { model: 'claude-opus-5-5[1m]', effort: 'xhigh' }, v), { model: 'sonnet[1m]', effort: 'medium', why: 'w' });
+  // Anything more keeps the floor, also where the same rating typed would go to Sonnet.
+  for (const p of [pick('haiku', 'high'), pick('sonnet', 'high'), pick('sonnet', 'xhigh'), pick('opus', 'low'), pick('opus', 'medium'), pick('opus', 'high'), pick('fable', 'low')])
+    assert.deepEqual(decide(p, cur, v), { model: 'opus', effort: 'xhigh', why: 'w' }, `${p.model}/${p.effort}`);
   assert.deepEqual(decide(pick('fable', 'high'), cur, v), { model: 'opus', effort: 'xhigh', why: 'w' });
   assert.deepEqual(decide(pick('sonnet', 'high'), { model: 'claude-opus-5-5[1m]', effort: null }, v), { model: 'opus[1m]', effort: 'xhigh', why: 'w' });
   // The judge could not say: the current model, raised to Opus when it is smaller.
   assert.deepEqual(decide({ model: 'sonnet', effort: 'xhigh', why: 'w', staffed: true }, { model: 'claude-sonnet-5-5', effort: null }, v), { model: 'opus', effort: 'xhigh', why: 'w' });
+  assert.deepEqual(decide({ model: 'sonnet', effort: 'low', why: 'w', staffed: true }, { model: 'claude-sonnet-5-5', effort: 'low' }, v), { model: 'opus', effort: 'xhigh', why: 'w' }, 'a stand-in is not a light rating');
   assert.deepEqual(decide({ model: 'haiku', effort: 'xhigh', why: 'w', staffed: true }, { model: 'claude-haiku-4-5', effort: null }, v), { model: 'opus', effort: 'xhigh', why: 'w' });
   // A spoken one-word approval counts as one, like a typed "yes".
   assert.deepEqual(decide(pick('sonnet', 'high'), { model: 'claude-opus-5-5', effort: 'max' }, { ...v, text: `Yes.${tail}` }), { model: 'opus', effort: 'max', why: 'approval, kept on opus' });
+  // An approval that keeps the model or the effort of what it sets off keeps the floor; one with nothing to keep does not.
+  const yes = { ...v, text: `Yes.${tail}` };
+  assert.deepEqual(decide(pick('sonnet', 'low'), { model: 'claude-opus-5-5', effort: 'high' }, yes), { model: 'opus', effort: 'xhigh', why: 'approval, kept on opus' });
+  assert.deepEqual(decide(pick('sonnet', 'low'), { model: 'claude-sonnet-5-5', effort: 'high' }, yes), { model: 'opus', effort: 'xhigh', why: 'approval, effort kept' });
+  assert.deepEqual(decide(pick('sonnet', 'low'), { model: 'claude-sonnet-5-5', effort: 'low' }, yes), { model: 'sonnet', effort: 'low', why: 'w' });
   const q = { ...v, text: `Is this a new chat? You don't need to think, you just need to respond.${tail}` };
   assert.deepEqual(decide(pick('haiku', 'low'), cur, q), { model: 'haiku', effort: 'low', why: 'w' });
   assert.deepEqual(decide(pick('sonnet', 'low'), cur, q), { model: 'sonnet', effort: 'low', why: 'w' });
-  // "I don't think" is not the signal, and real work keeps the floor whatever is said.
-  assert.deepEqual(decide(pick('haiku', 'low'), cur, { ...v, text: `I don't think the numbers are right${tail}` }), { model: 'opus', effort: 'xhigh', why: 'w' });
+  // "I don't think" is not the signal: no Haiku.
+  assert.deepEqual(decide(pick('haiku', 'low'), cur, { ...v, text: `I don't think the numbers are right${tail}` }), { model: 'sonnet', effort: 'low', why: 'w' });
 });
 
 test('noThink: the owner saying Claude need not think, not "I don\'t think"', () => {
@@ -311,7 +322,9 @@ test('the ceiling: auto-pick never chooses above Opus at xhigh', () => {
   assert.deepEqual(run('opus', 'max'), { model: 'sonnet', effort: 'xhigh', why: 'w' }); // max comes down to xhigh
   assert.deepEqual(run('fable', 'high'), { model: 'opus', effort: 'xhigh', why: 'w' }); // the hardest rung keeps top effort on Opus
   assert.deepEqual(run('fable', 'max'), { model: 'opus', effort: 'xhigh', why: 'w' });
-  assert.equal(run('sonnet', 'low', 'what time is it\n\n(Sent by voice. The first lines of your reply are read aloud.)').effort, 'xhigh'); // the voice floor still holds
+  const aloud = '\n\n(Sent by voice. The first lines of your reply are read aloud.)';
+  assert.deepEqual(run('opus', 'high', `set this up${aloud}`), { model: 'opus', effort: 'xhigh', why: 'w' }); // the voice floor still holds
+  assert.deepEqual(run('sonnet', 'low', `what time is it${aloud}`), { model: 'sonnet', effort: 'low', why: 'w' }); // but not for a light one
   // a chat on the 1M window keeps it
   assert.equal(cap({ model: 'fable[1m]', effort: 'max', why: 'w' }, p('opus', 'max')).model, 'opus[1m]');
   // Haiku's one case is untouched, and with the old ceiling nothing changes
@@ -334,4 +347,80 @@ test('the judge sees past Switchboard\'s own messages to what the owner said and
   assert.deepEqual(parts([...asked, it('user', 'and this?'), from('heartbeat', 'beat')]), ['and this?', '']);
   assert.deepEqual(parts([from('heartbeat', 'beat'), it('text', 'Beat done')]), ['', 'Beat done'], 'nothing said yet');
   assert.deepEqual(parts([]), ['', '']);
+});
+
+// ---------- Gemini's chats: one model, the level by the message (2026-12-24) ----------
+import { decideGemini, fastLightVoice, LEVELS, TIERS } from '../server/router.ts';
+const ALOUD = '\n\n(Sent by voice. The first lines of your reply are read aloud.)';
+
+test('a Gemini chat stays on Neon; every rating has its level', () => {
+  const want: Record<string, string[]> = { // low, medium, high, xhigh, max
+    haiku: ['low', 'low', 'low', 'low', 'low'], sonnet: ['low', 'medium', 'medium', 'medium', 'medium'],
+    opus: ['medium', 'medium', 'high', 'xhigh', 'xhigh'], fable: ['high', 'high', 'high', 'xhigh', 'xhigh'],
+  };
+  for (const m of TIERS) LEVELS.forEach((e, i) => assert.deepEqual(decideGemini(pick(m, e), { effort: 'xhigh' }, { text: 'do it for me' }), { model: 'gemini-4-neon', effort: want[m][i], why: 'w' }, `${m}/${e}`));
+});
+
+test('a Gemini chat: an approval never lowers the level, and no rating never leaves it low', () => {
+  const kept = { model: 'gemini-4-neon', effort: 'high', why: 'approval, effort kept' };
+  assert.deepEqual(decideGemini(pick('sonnet', 'low'), { effort: 'high' }, { text: 'yes' }), kept);
+  assert.deepEqual(decideGemini(pick('sonnet', 'low'), { effort: 'high' }, { text: `Yes.${ALOUD}` }), kept);
+  assert.equal(decideGemini(pick('fable', 'max'), { effort: 'low' }, { text: 'go ahead' }).effort, 'xhigh', 'raised all the same');
+  for (const effort of [null, 'max', '']) assert.equal(decideGemini(pick('sonnet', 'low'), { effort }, { text: 'yes' }).effort, 'low', 'nothing known to keep');
+  // The judge could not say: what a small command left behind is raised, anything higher stays, an approval too.
+  for (const [effort, typed, spoken] of [['low', 'high', 'medium'], ['medium', 'high', 'medium'], ['high', 'high', 'high'], ['xhigh', 'xhigh', 'xhigh'], [null, 'high', 'medium'], ['max', 'high', 'medium']] as const) for (const text of ['x', 'yes']) {
+    assert.deepEqual(decideGemini(null, { effort }, { text }), { model: 'gemini-4-neon', effort: typed, why: 'auto-pick could not decide' }, `typed after ${effort}`);
+    assert.equal(decideGemini(null, { effort }, { text: text + ALOUD }).effort, spoken, `spoken after ${effort}`);
+  }
+});
+
+test('a small spoken command or banter is picked with no judge', () => {
+  for (const t of ['Turn the lights off.', 'Hey Gemini, turn off the lights', 'Yo, Gemini, change my lights to purple', 'Gemini, dim the studio lights to 20%.', 'Set the lamp to 50 percent, please.', 'Put on the Tidepool scene.',
+    'Turn the fan on', 'Gemini, set the fan to speed 3', 'Fan on turbo mode', 'Make the fan oscillate', 'Play some Tame Impala', 'Play Currents on Spotify', 'Play my deep focus playlist', 'Pause the music', 'Skip this song', 'Set the volume to 40%',
+    'Set an alarm for 6:30 a.m. tomorrow', 'Set a timer for 10 minutes', 'What’s my next alarm?', 'Add oat milk to the pantry list', "What's on the grocery list?",
+    'What is the weather like tomorrow?', 'Is it going to rain today?', 'What time is it?', 'Tell me a joke', 'Can you tell me a dirty joke?', "What's up?", 'Talk to me', 'Gemini.', 'Turn the lights off, thanks.'])
+    assert.deepEqual(fastLightVoice(t + ALOUD), { model: 'sonnet', effort: 'low', why: 'fast voice home/banter' }, t);
+});
+
+test('anything typed, with a picture, about work, unclear, or more than one thing goes to the judge', () => {
+  assert.equal(fastLightVoice('Turn the lights off.'), null, 'typed');
+  assert.equal(fastLightVoice(`Turn the lights off.${ALOUD}`, 1), null, 'a picture');
+  assert.equal(fastLightVoice(`Turn the lights off.${ALOUD}\n\nAttached file: a.pdf at /x/a.pdf`), null, 'a file');
+  assert.equal(fastLightVoice(`Turn the lights ${'very '.repeat(40)}low${ALOUD}`), null, 'long');
+  for (const t of ['Turn the lights off and check my email', 'Turn on the lights and also play some music', 'First turn the lights off, then play music', 'Turn off the lights. What did the client say?', 'Turn off the fan turn off the lights', 'Dim the lights if it is dark',
+    'Fix the lights script', 'Build a light scene', 'Pause the campaign', 'Pause it', 'Skip it', 'Make it brighter', "What's the budget for Google ads?", 'What time is my meeting?', 'Check my alarm', 'Find me a song', 'Tell me a joke about my invoice',
+    'Add a button to the pantry list', "Play devil's advocate on this pricing", 'Set the opening scene for the video', 'Order a lamp for the studio', 'Yes', 'Do it',
+    'Goodnight', 'Good morning', 'Good morning, and check my calendar', 'Time to lock in', 'Close up shop']) assert.equal(fastLightVoice(t + ALOUD), null, t);
+});
+
+test('a light command in any words is picked with no judge, spoken pauses and all', () => {
+  for (const t of [
+    // As he said them (live transcripts the first version missed).
+    'Yo, Gemini, change the kitchen lights to be something different.', 'Gemini, change the lights in my studio to something, to something different.', 'Hey, Gemini, put on Spider-Man lights in the kitchen.',
+    'Yo, Gemini, give me some fucking vibe lights for the kitchen.', 'Yo, Gemini, can you change the lights in my studio to something, like, not so fucking purple?', 'Turn on some cozy lighting in the den',
+    'Turn off the kitchen light', 'Dim the bedroom light, please', 'Can you make the upstairs lights, um, a little warmer?', 'Kill the basement lights', 'Darken the hallway lights', 'Change the lamp to something spooky', 'Set the fan, to speed 3',
+    'Make the lights dim', 'Set the lights to dim red', 'Make the lights dim in the kitchen', 'Turn on the lights at a lower brightness', 'Give me some dim studio lights', 'Dim the studio lights to 20 percent', 'Turn the lights in the living room off', 'Set the studio lights at 40 percent', 'Make the lights in the den a little brighter'])
+    assert.deepEqual(fastLightVoice(t + ALOUD), { model: 'sonnet', effort: 'low', why: 'fast voice home/banter' }, t);
+});
+
+test('a light command with no light named, a second job, or work that is only about lights goes to the judge', () => {
+  for (const t of [
+    'Not so purple', 'Make it something different', 'Make it brighter', 'Put on Spidey in the kitchen', // no light named
+    'Turn off the lights, check my email', 'Turn off the lights, play music', 'Turn off the lights, turn off the fan', 'Turn off the lights, call mom', 'Turn off the lights call mom', 'Turn off the lights, maybe call mom',
+    'Turn off the lights, turn on the kitchen lights', 'Turn the kitchen lights purple and play some music', 'Play some jazz, maybe call mom', 'Pause the music, turn the volume up',
+    'Change the lights to something cozy. What did he say?', 'Change the lights to something cozy; thanks for that', 'Change the lights to something cozy \u2014 not purple', 'Change the lights to something cozy - not purple',
+    ...['Order', 'Buy', 'Purchase', 'Install', 'Replace', 'Unplug', 'Clean', 'Hang', 'Mount', 'Paint', 'Draw', 'Design', 'Shoot', 'Record', 'Film'].map((v) => `${v} the kitchen lights`),
+    'Can you order some cozy lights for the den', 'Give me a photo of the kitchen lights', 'Make the lights in the picture warmer', 'Set the camera to the studio lights', 'Change the light bulb in the kitchen', 'Put on my light jacket',
+    'Give me some lighting ideas for the den', 'Give me a quote for studio lighting', 'Why are the kitchen lights purple', "Don't turn off the lights", 'Turn off the lights in ten minutes', 'Turn off the lights, goodnight', 'Turn off the lights good night'])
+    assert.equal(fastLightVoice(t + ALOUD), null, t);
+  assert.equal(fastLightVoice('Turn on some cozy lighting in the den'), null, 'typed');
+});
+
+test('the lights must be what the command acts on, one command at a time, and no comma of any kind hides a second job', () => {
+  for (const t of [
+    'Make a presentation on kitchen lighting', 'Write a note about studio lighting', 'Make a plan for the kitchen lights', 'Give me a summary of the kitchen lighting', 'Set the lights for the presentation', 'Put the lights on the tree',
+    'Turn off the lights, please turn on the kitchen lights', 'Dim the lights, maybe brighten the kitchen lights', 'Turn off the lights, please dim the kitchen lights', 'Turn off the lights dim the kitchen lights', 'Turn off the lights turn on the kitchen lights', 'Turn off the lights,call mom', 'Pause the music skip this song',
+    'Turn off the kitchen lights at midnight', 'Set the lights to blue at bedtime', 'Turn off the kitchen lights at noon', 'Dim the studio lights in 10 minutes', 'Turn off the kitchen lights at 8:30 p.m.', "Turn off the kitchen lights at ten o'clock", 'Set the den lights to cozy in the evening', 'Turn on the kitchen lights for half an hour', // for later
+    'Play some jazz,\tmaybe call mom', 'Play some jazz, maybe call mom', 'Play some jazz,maybe call mom', 'Play some jazz, maybe later'])
+    assert.equal(fastLightVoice(t + ALOUD), null, JSON.stringify(t));
 });

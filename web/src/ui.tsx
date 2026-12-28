@@ -61,14 +61,9 @@ export function Flask({ size = 18, live, title, className = '' }: { size?: numbe
   );
 }
 
-/** The mark while Gemini is the boss: a four-point spark in the accent colour, turning slowly while something works. */
-export function Spark({ size = 18, live, title, className = '' }: { size?: number; live?: boolean; title?: string; className?: string }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" className={`spark shrink-0 text-accent ${live ? 'live' : ''} ${className}`} role={title ? 'img' : undefined} aria-label={title} aria-hidden={title ? undefined : true}>
-      {title && <title>{title}</title>}
-      <path d="M12 1.5c.6 5.6 4.9 9.9 10.5 10.5-5.6.6-9.900 4.9-10.5 10.5C11.400 16.900 7.100 12.600 1.500 12 7.100 11.400 11.400 7.100 12 1.500z" fill="currentColor" />
-    </svg>
-  );
+/** The lab's mark on a tile of glass: the look of the app itself, whoever runs the chats. */
+export function Emblem({ size, className = '', ...mark }: { size: number; live?: boolean; title?: string; className?: string }) {
+  return <span className={`emblem ${className}`} style={{ width: size, height: size, borderRadius: size * .32 }}><Flask size={Math.round(size * .56)} {...mark} /></span>;
 }
 
 const HUES = [255, 300, 350, 50, 205, 125, 90, 20];
@@ -82,7 +77,7 @@ export const bossOf = (s: Session) => (s.provider === 'gemini' ? 'gemini' : 'cla
 export function BossTag({ s }: { s: Session }) {
   const name = nameOf(bossOf(s));
   return (
-    <span className="grid size-4 shrink-0 place-items-center rounded-full bg-accent text-[10px] leading-none font-bold text-[var(--on)]" title={`${name} runs this chat`}>
+    <span className="grid size-4 shrink-0 place-items-center rounded-full border border-(--accent-line) bg-accent-soft text-[10px] leading-none font-bold text-accent-ink" title={`${name} runs this chat`}>
       <span aria-hidden="true">{name[0].toUpperCase()}</span><span className="sr-only">{name}: </span>
     </span>
   );
@@ -234,7 +229,7 @@ export function Toasts() {
   return (
     <div role="status" className="toasts pointer-events-none fixed bottom-20 left-1/2 z-50 flex w-[min(92vw,28rem)] -translate-x-1/2 flex-col gap-2 md:bottom-4 md:left-4 md:translate-x-0">
       {toasts.map((t) => (
-        <div key={t.id} className={`pointer-events-auto flex items-center gap-3 rounded-lg border px-3 py-2 text-xs shadow-lg ${t.level === 'error' ? 'border-danger/40 bg-danger-soft' : 'border-line bg-panel'}`}>
+        <div key={t.id} className={`pointer-events-auto flex items-center gap-3 pop rounded-xl px-3 py-2 text-xs ${t.level === 'error' ? 'border-danger/50 text-danger-ink' : ''}`}>
           <span className="min-w-0 flex-1">{t.text}</span>
           {t.undo && <button onClick={() => { dismiss(t.id); undo(t.undo!, !!t.redo); }} className="font-bold text-accent-ink">{t.redo ? 'Redo' : 'Undo'}</button>}
           <button onClick={() => dismiss(t.id)} className="text-faint hover:text-ink" aria-label="Dismiss">×</button>
@@ -263,7 +258,7 @@ export function Modal({ title, onClose, guardClose, wide, children }: { title: s
       onClose={() => { if (mayClose()) onClose(); else ref.current?.showModal(); }}
       // The dialog has no padding of its own, so a click that lands on it landed on the backdrop.
       onClick={(e) => { if (e.target === ref.current) close(); }}
-      className={`m-auto max-h-[90vh] w-[calc(100%-2rem)] ${wide ? 'max-w-3xl' : 'max-w-md'} overflow-y-auto rounded-xl border border-line bg-panel text-ink shadow-xl backdrop:bg-black/40`}
+      className={`m-auto max-h-[90vh] w-[calc(100%-2rem)] ${wide ? 'max-w-3xl' : 'max-w-md'} pop overflow-y-auto rounded-2xl text-ink backdrop:bg-black/55`}
     >
       <div className="p-5">
         <div className="mb-3 flex items-center justify-between">
@@ -279,7 +274,7 @@ export function Modal({ title, onClose, guardClose, wide, children }: { title: s
 }
 
 const ASK_BTN = 'rounded-md border border-line px-3 py-1 text-xs hover:bg-sunk disabled:opacity-40';
-const ASK_GO = 'rounded-md px-3 py-1 text-xs font-bold text-white disabled:opacity-40 dark:text-black';
+const ASK_GO = 'rounded-md px-3 py-1 text-xs font-bold disabled:opacity-40';
 /**
  * What the two questions below share: the action runs once, and the dialog closes itself after it, so its one close
  * event reports it and focus goes back. An action that throws leaves it open.
@@ -307,7 +302,7 @@ export function ConfirmModal({ title, message, confirmLabel = 'Confirm', danger,
         <p className="mb-4 text-xs leading-relaxed text-mute">{message}</p>
         <div className="flex justify-end gap-2">
           <button ref={danger ? first : undefined} type="button" onClick={close} disabled={busy} className={ASK_BTN}>Cancel</button>
-          <button ref={danger ? undefined : first} type="submit" disabled={busy} className={`${ASK_GO} ${danger ? 'bg-danger' : 'bg-accent'}`}>{confirmLabel}</button>
+          <button ref={danger ? undefined : first} type="submit" disabled={busy} className={`${ASK_GO} ${danger ? 'bg-danger text-on' : 'go'}`}>{confirmLabel}</button>
         </div>
       </form>
     </Modal>
@@ -330,7 +325,7 @@ export function PromptModal({ title, label, initialValue = '', placeholder, subm
         </label>
         <div className="flex justify-end gap-2">
           <button type="button" onClick={close} disabled={busy} className={ASK_BTN}>Cancel</button>
-          <button type="submit" disabled={busy || !text} className={`${ASK_GO} bg-accent`}>{submitLabel}</button>
+          <button type="submit" disabled={busy || !text} className={`${ASK_GO} go`}>{submitLabel}</button>
         </div>
       </form>
     </Modal>

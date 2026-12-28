@@ -1,7 +1,7 @@
 // Rules text and a phone that locks (web/src/lock-guard.ts): what was asked for before a lock never lands after it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createLockGuard, nextLockState, reconcileServerLock, shouldShutOnLock } from '../web/src/lock-guard.ts';
+import { createLockGuard, nextLockState, phoneLockFrom, reconcileServerLock, shouldShutOnLock } from '../web/src/lock-guard.ts';
 
 /** A phone as the store keeps it: each lock or unlock is a new generation, and a lock calls off what is under way. */
 function phone(locked = false) {
@@ -99,7 +99,7 @@ test('disconnect-lock-reconnect and delayed policy restoration shut panels and d
   assert.equal(stillOpen, false);
 });
 
-test('native phone bridge beats delayed server unlock echo, policy, health, and sessions', () => {
+test('native phone bridge beats delayed server unlock echo, policy and health', () => {
   // Native bridge starts locked -> unlocks -> locks again before server unlock echo arrives.
   let st = { locked: true, gen: 0 };
   st = nextLockState(st, false); // native unlock (gen 1)
@@ -107,11 +107,22 @@ test('native phone bridge beats delayed server unlock echo, policy, health, and 
   // Delayed server { t: 'lock', on: false } echo arrives: native bridge ignores it so phone stays locked.
   const afterEcho = reconcileServerLock(true, st, false);
   assert.deepEqual(afterEcho, { locked: true, gen: 2, changed: false });
-  // Because phoneLocked remains true, delayed policy and health are dropped to null and sessions are ignored.
+  // Because phoneLocked remains true, delayed policy and health are dropped to null.
   const policy = afterEcho.locked ? null : { version: 1, tools: ['Read'], mcpServers: 0 };
   const health = afterEcho.locked ? null : { state: 'ready' };
   assert.deepEqual([policy, health], [null, null]);
   // By contrast, a sibling browser tab without the native bridge reconciles server lock/unlock pushes normally.
   const sibling = reconcileServerLock(false, { locked: false, gen: 0 }, true);
   assert.deepEqual(sibling, { locked: true, gen: 1, changed: true });
+});
+
+test('in the app the server opens a locked phone only for the spoken passcode, and never on word from before the phone last reported', () => {
+  const until = 1_800_000_000_000;
+  assert.deepEqual(phoneLockFrom(true, false, { on: false, voiceUntil: until }), { locked: false, voiceUntil: until });
+  assert.deepEqual(phoneLockFrom(true, false, { on: true, voiceUntil: null }), { locked: true, voiceUntil: null });
+  assert.equal(phoneLockFrom(true, false, { on: false, voiceUntil: null }), null, 'a late echo of an unlock');
+  for (const on of [true, false]) for (const voiceUntil of [null, until]) {
+    assert.equal(phoneLockFrom(true, true, { on, voiceUntil }), null, 'it has just locked, and the server has not heard yet');
+    assert.equal(phoneLockFrom(false, false, { on, voiceUntil }), null, 'it is unlocked: the app says so, not the server');
+  }
 });

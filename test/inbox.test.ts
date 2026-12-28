@@ -388,7 +388,7 @@ test('recent over the background link: goes to the poll, not the page; the windo
 // ---- The background link when the app names what it answers there ----
 
 const wire = JSON.parse(fs.readFileSync(new URL('./fixtures/link-protocol.json', import.meta.url), 'utf8'));
-const CAPS: string = wire.capsValue, NEW_OPS = ['messages', 'contacts', 'reply', 'sms', 'here'];
+const CAPS: string = wire.capsValue, NEW_OPS = ['messages', 'contacts', 'reply', 'sms', 'call', 'status', 'setting', 'navigate', 'open_app', 'notifications', 'here'];
 const waLog = () => { try { return fs.readFileSync(path.join(dir, 'wa.log'), 'utf8'); } catch { return ''; } };
 const pageAsks = (p: { got: any[] }) => p.got.filter((m) => m.t === 'phoneAsk' || m.t === 'inboxSend');
 
@@ -416,7 +416,7 @@ test('what the app says it answers over the link is read from its last poll, che
   await inbox.linkWait(1, undefined, CAPS);
   assert.deepEqual(inbox.list().linkCaps, CAPS.split(','));
   for (const k of NEW_OPS) assert.equal(inbox.linkSupports(k), true, k);
-  assert.equal(inbox.linkSupports('call'), false);
+  assert.equal(inbox.linkSupports('timer'), false);
   const later = Date.now() + 121_000;
   assert.deepEqual([inbox.list(later).link, inbox.list(later).linkCaps, inbox.linkSupports('sms', later)], [false, [], false], 'a link that went quiet');
   await inbox.linkWait(1, undefined, ' SMS ,, here,bad name,<x>,' + 'y'.repeat(25) + ',sms');
@@ -659,11 +659,60 @@ test('WhatsApp with the app closed: the phone must answer over the link first; a
   assert.equal(inbox.use().used, used + 1, 'only the text, which got past the checks, counts');
 });
 
-test('calls, Instagram, timers and setting alarms still need the app open', async () => {
+test('a call over the link: once, never through the page, whatever the answer; looked up in the last hour, and counted', async (t) => {
+  let said: object | null = {};
+  const link = linked((kind) => (kind === 'contacts' ? { data: [mom, { name: 'Short', number: '+12345678', type: '' }] } : said));
+  const calls = () => link.got.filter((a) => a.kind === 'call').map((a) => a.args);
+  const p = page();
+  inbox.fromPhone(p.socket, p.send, { phone: 'a1', items: [] });
+  assert.match((await inbox.call(mom.number)).why!, /lookup in the last hour can be called/);
+  await inbox.contacts('mom', Date.now() - 61 * 60_000);
+  assert.match((await inbox.call(mom.number)).why!, /lookup in the last hour/, 'an hour old');
+  await inbox.contacts('mom');
+  for (const ask of wire.asks.call.valid) {
+    assert.deepEqual(await inbox.call(ask.number), { outcome: 'handed', who: ask.number === mom.number ? 'Mom' : 'Short', app: 'Phone call' });
+    assert.deepEqual(calls().at(-1), ask);
+  }
+  for (const bad of wire.asks.call.invalid) assert.equal((await inbox.call(bad.number)).outcome, 'refused', JSON.stringify(bad));
+  assert.equal((await inbox.call(undefined)).outcome, 'refused');
+  assert.equal(calls().length, 2, 'refused here: the phone hears nothing');
+  said = { err: 'The phone would not start the call (SecurityException).' };
+  assert.deepEqual(await inbox.call(mom.number), { outcome: 'refused', why: 'The phone would not start the call (SecurityException).', who: 'Mom', app: 'Phone call' });
+  // No answer: unclear at the end of its time, not tried again anywhere, and a late answer changes nothing.
+  said = null;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const quiet = inbox.call(mom.number);
+  t.mock.timers.tick(inbox.QUICK_WAIT_MS);
+  assert.deepEqual(await quiet, { outcome: 'unknown', why: 'The phone did not answer in time. The call may have started: check the phone before calling again.', who: 'Mom', app: 'Phone call' });
+  t.mock.timers.reset();
+  inbox.linkAnswer({ op: link.got.at(-1)!.op, err: 'A late no.' });
+  assert.equal(calls().length, 4, 'each asked once');
+  said = {};
+  assert.equal(JSON.parse(fs.readFileSync(inbox.sendsFile, 'utf8')).length, 4, 'every try counts, and nothing refused here does');
+  for (let i = 4; i < inbox.DAILY_CAP; i++) assert.equal((await inbox.call(mom.number)).outcome, 'handed');
+  assert.match((await inbox.call(mom.number)).why!, /daily limit/);
+  assert.match((await inbox.send('sms', mom.number, 'hi')).why!, /daily limit/, 'one limit for texts and calls');
+  assert.equal(calls().length, inbox.DAILY_CAP);
+  assert.deepEqual(pageAsks(p), []);
+  await link.stop();
+});
+
+test('a call with an app on the link that does not take calls there: through the open page, once, or refused', async () => {
+  const link = linked(usual, 'contacts,sms,here');
+  await inbox.contacts('mom');
+  assert.match((await inbox.call(mom.number)).why!, /not open/);
+  const p = phoneWith([mom]);
+  assert.deepEqual(await inbox.call(mom.number), { outcome: 'handed', who: 'Mom', app: 'Phone call' });
+  assert.deepEqual(pageAsks(p).filter((m) => m.kind === 'call').map((m) => m.args), [{ number: mom.number }]);
+  assert.ok(!link.got.some((a) => a.kind === 'call'));
+  await link.stop();
+});
+
+test('Instagram, timers and setting alarms still need the app open', async () => {
   const link = linked(usual);
   await inbox.contacts('mom');
   const asked = link.got.length;
-  for (const r of [await inbox.call(mom.number), await inbox.instagram('hi'), await inbox.timer(60), await inbox.alarm(['5:30'])]) assert.match(r.why!, /not open/);
+  for (const r of [await inbox.instagram('hi'), await inbox.timer(60), await inbox.alarm(['5:30'])]) assert.match(r.why!, /not open/);
   assert.equal(link.got.length, asked);
   assert.equal((await inbox.alarm([])).outcome, 'handed');
   await link.stop();
@@ -722,14 +771,14 @@ test('asked while the new app was on the link, collected by an older one: refuse
   const before = waLog(), used = inbox.use().used, older = /older phone app version/;
   // The new app's last poll is over; these wait for the next one.
   const contacts = inbox.contacts('mom'), messages = inbox.refreshMessages(), reply = inbox.reply(`${wire.phone}.m1`, 'hi');
-  const sms = inbox.send('sms', mom.number, 'hi'), whats = inbox.send('whatsapp', mom.number, 'never'), agenda = inbox.agenda();
+  const sms = inbox.send('sms', mom.number, 'hi'), whats = inbox.send('whatsapp', mom.number, 'never'), call = inbox.call(mom.number), agenda = inbox.agenda();
   const p = page();  // the app is even open: still not
   inbox.fromPhone(p.socket, p.send, wire.answers.messages.valid);
   const got = await inbox.linkWait(1000);
   assert.deepEqual(got.map((a) => a.kind), ['agenda'], 'only what it knows');
-  for (const r of [await contacts, await reply, await sms, await whats]) assert.deepEqual([r.outcome, older.test(r.why!)], ['refused', true]);
+  for (const r of [await contacts, await reply, await sms, await whats, await call]) assert.deepEqual([r.outcome, older.test(r.why!)], ['refused', true]);
   assert.equal((await messages).refreshed, false);
-  assert.deepEqual([pageAsks(p), waLog(), inbox.use().used], [[], before, used + 1]);
+  assert.deepEqual([pageAsks(p), waLog(), inbox.use().used], [[], before, used + 2]);
   inbox.linkAnswer({ op: got[0].op, err: null, data: {} });
   assert.equal((await agenda).outcome, 'handed');
   assert.deepEqual(await inbox.linkWait(1, undefined, CAPS), [], 'nor kept for later');
@@ -771,6 +820,148 @@ test('the same, but the poll waiting is an older app\'s: refused at once, not de
   assert.deepEqual([out.outcome, /older phone app version/.test(out.why!)], ['refused', true]);
   assert.deepEqual(await older, []);
   assert.deepEqual(pageAsks(p), []);
+});
+
+// ---- The phone itself (the phone app 0.36) ----
+
+/** Each new request as the server makes it from a valid case in the file, and what the phone is then asked. */
+const CONTROL: Record<string, (a: any) => Promise<any>> = {
+  status: () => inbox.phoneStatus(), setting: (a) => inbox.phoneSetting(a.key, a.value), navigate: (a) => inbox.navigate(a.destination, a.mode),
+  open_app: (a) => inbox.openApp(a.name), notifications: (a) => inbox.notifications(a.limit),
+};
+const READS = ['status', 'notifications'], kindsOf = Object.keys(CONTROL);
+const oldCaps = CAPS.split(',').filter((c) => !kindsOf.includes(c)).join(',');
+/** The phone's own answer to one of them, about what was asked. */
+const controlled = (kind: string, a: any) => ({ data: { ...wire.answers[kind], ...(kind === 'setting' ? { setting: a.key, value: a.value, confirmed: a.key === 'flashlight' ? null : true, detail: `${a.key} is ${a.value}.` }
+  : kind === 'navigate' ? { ...a, note: `Started ${a.mode} navigation to ${a.destination} in Google Maps.` } : kind === 'open_app' ? { app: a.name, note: `Opened ${a.name}.` } : {}) } });
+
+test('the phone itself over the link: what is asked, what comes back, and what is refused before the phone hears of it', async () => {
+  const link = linked(controlled), p = phoneWith([]);
+  for (const kind of kindsOf) {
+    for (const ask of wire.asks[kind].valid) {
+      const r = await CONTROL[kind](ask);
+      assert.deepEqual(r, { outcome: 'handed', ...(kind === 'notifications' ? { listening: true, items: wire.answers.notifications.items.slice(0, ask.limit) } : controlled(kind, ask)) });
+      assert.deepEqual([link.got.at(-1)!.kind, link.got.at(-1)!.args], [kind, ask]);
+    }
+    const asked = link.got.length;
+    for (const { why, ...bad } of wire.asks[kind].invalid) await assert.rejects(CONTROL[kind](bad), (e: Error) => e.message === why, JSON.stringify(bad));
+    assert.equal(link.got.length, asked);
+  }
+  // Trimmed, with the usual way of travel and count; whole numbers beside text; the longest there is.
+  await inbox.navigate('  home ');
+  assert.deepEqual(link.got.at(-1)!.args, { destination: 'home', mode: 'driving' });
+  await inbox.notifications();
+  assert.deepEqual(link.got.at(-1)!.args, { limit: 15 });
+  await inbox.phoneSetting('brightness', 40);
+  assert.deepEqual(link.got.at(-1)!.args, { key: 'brightness', value: '40' });
+  await inbox.navigate('x'.repeat(200)); await inbox.openApp('x'.repeat(80));
+  const asked = link.got.length;
+  for (const f of [() => inbox.navigate('x'.repeat(201)), () => inbox.openApp('x'.repeat(81)), () => inbox.navigate(7), () => inbox.navigate('home', ['driving']), () => inbox.openApp(['x']), () => inbox.phoneSetting('dnd', true), () => inbox.phoneSetting('dnd', ['on']),
+    () => inbox.phoneSetting('media_volume', 1.5), () => inbox.notifications('5'), () => inbox.notifications(null), () => inbox.notifications(2.5)]) await assert.rejects(f());
+  assert.equal(link.got.length, asked);
+  assert.deepEqual(pageAsks(p), [], 'nothing through the open page');
+  await link.stop();
+});
+
+test('the phone itself, refused or unclear over the link: a read tries the open page after a plain no, a change never does', async (t) => {
+  let said: object | null = { err: 'The phone would not.' };
+  const link = linked(() => said), p = page();
+  inbox.fromPhone(p.socket, (m: any) => { p.got.push(m); queueMicrotask(() => inbox.result({ op: m.op, err: null, ...controlled(m.kind, m.args) })); return true; }, { phone: 'a1', items: [] });
+  for (const kind of kindsOf) assert.equal((await CONTROL[kind](wire.asks[kind].valid[0])).outcome, READS.includes(kind) ? 'handed' : 'refused', kind);
+  assert.deepEqual(pageAsks(p).map((m) => m.kind), READS);
+  said = { err: 'Halfway.', unknown: true };
+  for (const kind of kindsOf) assert.equal((await CONTROL[kind](wire.asks[kind].valid[0])).outcome, 'unknown', kind);
+  said = null;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const [kind, why] of [['status', /No answer from the phone in time/], ['notifications', /No answer from the phone in time/], ['setting', /setting may have changed/], ['navigate', /Navigation may have started/], ['open_app', /app may have opened/]] as const) {
+    const r = CONTROL[kind](wire.asks[kind].valid[0]);
+    t.mock.timers.tick(inbox.QUICK_WAIT_MS);
+    assert.deepEqual([(await r).outcome, why.test((await r).why)], ['unknown', true], kind);
+  }
+  t.mock.timers.reset();
+  assert.equal(pageAsks(p).length, 2, 'none of that went to the page');
+  // With no page the plain no stands; ten app names come through whole.
+  inbox.gone(p.socket);
+  said = { err: `Several apps match "g": ${Array(10).fill('Google Something Long').join(', ')}. Say which one.` };
+  assert.match((await inbox.openApp('g')).why!, /Say which one\.$/);
+  assert.equal((await inbox.phoneStatus()).outcome, 'refused');
+  await link.stop();
+});
+
+test('an app on the link that does not name the phone controls: through the open page, once, or refused', async () => {
+  const link = linked(usual, oldCaps), p = page();
+  for (const kind of kindsOf) assert.match((await CONTROL[kind](wire.asks[kind].valid[0])).why, /not open/, kind);
+  inbox.fromPhone(p.socket, (m: any) => { p.got.push(m); queueMicrotask(() => inbox.result({ op: m.op, err: null, ...controlled(m.kind, m.args) })); return true; }, { phone: 'a1', items: [] });
+  for (const kind of kindsOf) assert.equal((await CONTROL[kind](wire.asks[kind].valid[0])).outcome, 'handed', kind);
+  assert.deepEqual(pageAsks(p).map((m) => [m.kind, m.args]), kindsOf.map((k) => [k, wire.asks[k].valid[0]]));
+  assert.deepEqual(link.got, []);
+  // An app that takes some of them gets those.
+  await link.stop();
+  const some = linked(controlled, `${oldCaps},navigate`);
+  await inbox.navigate('home'); await inbox.openApp('Spotify');
+  assert.deepEqual([some.got.map((a) => a.kind), pageAsks(p).at(-1).kind], [['navigate'], 'open_app']);
+  await some.stop();
+});
+
+test('the phone controls asked while the new app was on the link, collected by an older one: refused, and no change is tried through the page', async () => {
+  await inbox.linkWait(1, undefined, CAPS);
+  const all = kindsOf.map((k) => CONTROL[k](wire.asks[k].valid[0]));
+  assert.deepEqual(await inbox.linkWait(20, undefined, oldCaps), []);
+  for (const r of await Promise.all(all)) assert.deepEqual([r.outcome, /older phone app version/.test(r.why)], ['refused', true]);
+  // The same with the app open: its page is asked for the two reads alone.
+  await inbox.linkWait(1, undefined, CAPS);
+  const again = kindsOf.map((k) => CONTROL[k](wire.asks[k].valid[0])), p = page();
+  inbox.fromPhone(p.socket, (m: any) => { p.got.push(m); queueMicrotask(() => inbox.result({ op: m.op, err: null, ...controlled(m.kind, m.args) })); return true; }, { phone: 'a1', items: [] });
+  assert.deepEqual(await inbox.linkWait(20, undefined, oldCaps), []);
+  assert.deepEqual((await Promise.all(again)).map((r) => r.outcome), kindsOf.map((k) => (READS.includes(k) ? 'handed' : 'refused')));
+  assert.deepEqual(pageAsks(p).map((m) => m.kind).sort(), [...READS].sort());
+  assert.deepEqual(await inbox.linkWait(1, undefined, CAPS), [], 'nor kept for later');
+});
+
+test('notifications: cleaned, newest first, no more than asked for; a list that is none is refused', async () => {
+  const n = (over: object = {}) => ({ app: 'Gmail', pkg: 'com.g', title: 'T', text: 'x', when: 1000, ...over });
+  let data: unknown = { listening: true, items: [n(), n({ when: 3000, text: 'a\nb\x07' }), n({ when: 2000, app: '', title: 't'.repeat(300) })] };
+  const link = linked(() => ({ data }));
+  const r = await inbox.notifications(5);
+  assert.deepEqual(r.items!.map((x) => [x.app, x.title.length, x.text, x.when]), [['Gmail', 1, 'a b', 3000], ['?', 200, 'x', 2000], ['Gmail', 1, 'x', 1000]]);
+  assert.equal((await inbox.notifications(2)).items!.length, 2);
+  data = { listening: false, items: [] };
+  assert.deepEqual(await inbox.notifications(), { outcome: 'handed', listening: false, items: [] });
+  await link.stop();
+});
+
+test('an answer that is not whole is unclear, never done, and asked once', async () => {
+  let data: any;
+  const link = linked(() => ({ data })), p = phoneWith([]), { status, open_app: app } = wire.answers;
+  const good = { setting: 'dnd', value: 'on', confirmed: true, detail: 'Do Not Disturb is on.' }, nav = { ...wire.answers.navigate, destination: 'home', mode: 'driving' };
+  const without = (o: object, k: string) => Object.fromEntries(Object.entries(o).filter(([x]) => x !== k));
+  const notWhole = [undefined, null, [], {}, 'done', true];
+  const cases: [string, () => Promise<any>, unknown[]][] = [
+    ['setting', () => inbox.phoneSetting('dnd', 'on'), [...['setting', 'detail', 'confirmed'].map((k) => without(good, k)), { ...good, confirmed: null }, { ...good, confirmed: 'true' }, { ...good, setting: 'ringer' }, { ...good, value: 'off' }, without(good, 'value'), { ...good, detail: ' ' }, { ...good, detail: 7 }, [good]]],
+    ['setting', () => inbox.phoneSetting('flashlight', 'on'), [{ setting: 'flashlight', detail: 'On.' }, { setting: 'dnd', confirmed: null, detail: 'On.' }]],
+    ['navigation', () => inbox.navigate('home'), [...Object.keys({ ok: 1, note: 1, destination: 1, mode: 1 }).map((k) => without(nav, k)), { ...nav, ok: 'true' }, { ...nav, note: ' ' }, { ...nav, destination: 'work' }, { ...nav, destination: ' home' }, { ...nav, destination: null }, { ...nav, mode: 'walking' }, { ...nav, mode: '' }]],
+    ['navigation', () => inbox.navigate(' home ', 'transit'), [nav, { ...nav, mode: 'Transit' }, { ...nav, mode: 'transit', destination: ' home ' }]],
+    ['app', () => inbox.openApp('Spotify'), [without(app, 'app'), without(app, 'note'), { ...app, app: '' }, { ...app, note: null }]],
+    ['status', () => inbox.phoneStatus(), [...Object.keys(status).map((k) => without(status, k)), { ...status, battery: '81' }, { ...status, locked: 'yes' }]],
+    ['notification', () => inbox.notifications(), [{ items: [] }, { listening: true }, { listening: 'yes', items: [] }, { listening: true, items: 'none' },
+      ...[{}, null, 'x', [], ...['app', 'title', 'text', 'when'].map((k) => without(wire.answers.notifications.items[0], k)), { ...wire.answers.notifications.items[0], when: '5' }, { ...wire.answers.notifications.items[0], text: 7 }]
+        .flatMap((bad) => [{ listening: true, items: [bad] }, { listening: true, items: [...wire.answers.notifications.items, bad] }])]],
+  ];
+  for (const [what, ask, bad] of cases) for (data of [...notWhole, ...bad]) {
+    const before = link.got.length;
+    assert.deepEqual(await ask(), { outcome: 'unknown', why: `The phone sent an incomplete ${what} reply. Check the phone before trying again.` }, `${what} ${JSON.stringify(data)}`);
+    assert.equal(link.got.length, before + 1);
+  }
+  assert.deepEqual(pageAsks(p), [], 'and never asked of the page instead');
+  // Whole ones: a reading that is not what was asked, a flashlight that cannot be read back, a level the phone could not read.
+  for (const [f, d] of [[() => inbox.phoneSetting('dnd', 'on'), { ...good, confirmed: false }], [() => inbox.phoneSetting('flashlight', 'on'), { setting: 'flashlight', value: 'on', confirmed: null, detail: 'Flashlight turned on.' }],
+    [() => inbox.phoneStatus(), { ...status, battery: null, brightness: null }], [() => inbox.navigate(' home '), nav], [() => inbox.navigate('home', 'transit'), { ...nav, mode: 'transit' }]] as const) { data = d; assert.deepEqual(await f(), { outcome: 'handed', data: d }); }
+  // It says itself that it did not.
+  data = { ok: false, note: 'No route there.' };
+  assert.deepEqual(await inbox.navigate('home'), { outcome: 'refused', why: 'No route there.' });
+  data = { ok: false };
+  assert.deepEqual(await inbox.navigate('home'), { outcome: 'refused', why: 'The phone did not start navigation.' });
+  await link.stop();
 });
 
 test('the page hands the phone everything a reply names, the app session included', () => {

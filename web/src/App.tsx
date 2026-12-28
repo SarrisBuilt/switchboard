@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { useStore, connect, routeFromHash, openSession, get, undoLast, isSession } from './store';
+import { useStore, connect, routeFromHash, openSession, get, undoLast, isSession, inPhoneApp, requestDeviceUnlock, voiceLock, cancelPasscodePrompt } from './store';
 import { Sidebar } from './Sidebar';
 import { SessionView } from './SessionView';
-import { Toasts } from './ui';
+import { Toasts, bossOf, useNow } from './ui';
 import { talk, isVoiceActive, onVoiceChange } from './voice';
 import { nameOf } from './called';
 import { shouldAutoReload, manualReloadBlockReason, hasPendingUpdate, type ReloadSnap } from './reload';
@@ -11,9 +11,8 @@ export function App() {
   const current = useStore((s) => s.current);
   useStore((s) => s.names); // a name changed on the server: the whole page is drawn again with it
   const everConnected = useStore((s) => s.everConnected);
-  const locked = useStore((s) => s.phoneLocked);
-  // The look follows who runs the open chat, else the master switch (styles.css, [data-boss="gemini"]).
-  const boss = useStore((s) => { const c = s.current ? s.sessions[s.current] : null; return c ? (c.provider === 'gemini' ? 'gemini' : 'claude') : s.boss; });
+  // The look follows who runs the open chat; with none open (New, the Fleet, the list) it is nobody's (styles.css, [data-boss]).
+  const boss = useStore((s) => { const c = s.current ? s.sessions[s.current] : null; return c ? bossOf(c) : 'neutral'; });
   useEffect(() => { document.documentElement.dataset.boss = boss; }, [boss]);
   const searchRef = useRef<HTMLInputElement>(null);
   const [renameSignal, setRenameSignal] = useState(0);
@@ -45,21 +44,51 @@ export function App() {
   if (!everConnected) return <div className="flex h-full items-center justify-center text-mute">Connecting…</div>;
   return (
     <div className="flex h-full flex-col">
+    <div className="ambient" aria-hidden="true"><i className="m-neutral" /><i className="m-gemini" /><i className="m-claude" /></div>
     <UpdateBar />
-    <div className="flex min-h-0 flex-1">
-      {!locked && (
-        <div className={`${current ? 'hidden md:block' : 'block'} h-full w-full md:w-80 md:shrink-0 lg:w-[22rem]`}>
-          <Sidebar searchRef={searchRef} />
-        </div>
-      )}
-      <main className={`${current || locked ? 'flex' : 'hidden md:flex'} h-full min-w-0 flex-1 flex-col`}>
-        {locked && <div className="border-b border-line bg-sunk px-4 py-2 text-sm text-mute">Phone locked: only the tools set up for a locked phone work here. Say {nameOf('claude')} or {nameOf('gemini')}, or hold the power button to talk. Unlock for everything else.</div>}
+    <LockBar />
+    <div className="flex min-h-0 flex-1 md:gap-3 md:p-3">
+      <div className={`${current ? 'hidden md:block' : 'block'} h-full w-full md:w-80 md:shrink-0 lg:w-[22rem]`}>
+        <Sidebar searchRef={searchRef} />
+      </div>
+      <main className={`${current ? 'flex' : 'hidden md:flex'} h-full min-w-0 flex-1 flex-col`}>
         <div className="min-h-0 flex-1"><SessionView renameSignal={renameSignal} /></div>
       </main>
     </div>
       <Toasts />
     </div>
   );
+}
+
+const LOCK_BUTTON = 'shrink-0 rounded-md border border-line px-3 py-1 text-xs font-bold text-ink hover:bg-sunk max-md:py-2';
+/** Locked: what still works, and the ways out; asked for the passcode, just that. Open by the spoken passcode: for how long, and the way back. */
+function LockBar() {
+  const locked = useStore((s) => s.phoneLocked);
+  const until = useStore((s) => s.voiceUntil);
+  const passcode = useStore((s) => s.voicePasscodeConfigured);
+  const prompt = useStore((s) => s.passcodePrompt);
+  if (!locked && until === null) return null;
+  if (locked && prompt) return (
+    <div className="safe-t border-b border-line bg-panel">
+      <div role="status" className="flex items-center justify-between gap-3 px-4 py-2 text-sm">
+        <strong className="min-w-0">Say your passcode to continue</strong>
+        <button onClick={() => void cancelPasscodePrompt(prompt.id)} className={LOCK_BUTTON}>Cancel</button>
+      </div>
+    </div>
+  );
+  return (
+    <div className="safe-t border-b border-line bg-panel">
+      <div className="flex items-center justify-between gap-3 px-4 py-2 text-sm text-mute">
+        {locked ? <span className="min-w-0">Phone locked: talking, and only the tools set up for a locked phone. Say {nameOf('claude')} or {nameOf('gemini')}, or hold the power button to talk. Unlock for everything else{passcode ? ', or say “unlock” and your passcode' : ''}.</span> : <VoiceLeft until={until!} />}
+        {locked ? inPhoneApp && <button onClick={() => requestDeviceUnlock()} className={LOCK_BUTTON}>Unlock phone</button>
+          : <button onClick={() => void voiceLock()} className={LOCK_BUTTON}>Lock now</button>}
+      </div>
+    </div>
+  );
+}
+function VoiceLeft({ until }: { until: number }) {
+  const left = Math.max(1, Math.ceil((until - useNow(30_000)) / 60_000));
+  return <span className="min-w-0">Voice unlocked (expires in {left}m)</span>;
 }
 
 // ---------- a new web build ----------
@@ -159,11 +188,11 @@ function UpdateBar() {
   };
   // .safe-t sets padding-top unlayered, which would override py-1.5 on the same element: the two sit on separate boxes.
   return (
-    <div className="safe-t border-b border-line bg-sunk">
+    <div className="safe-t border-b border-line bg-panel">
       <div role="status" className="flex items-center justify-between gap-3 px-4 py-1.5 text-xs">
         <span className="min-w-0"><strong>New version ready.</strong><span className="text-mute">{note}</span></span>
         <button disabled={!!blocked} title={blocked ?? undefined} onClick={onReload}
-          className="shrink-0 rounded border border-line px-2 py-0.5 font-bold hover:bg-panel disabled:opacity-40">Reload</button>
+          className="shrink-0 rounded border border-line px-2 py-0.5 font-bold hover:bg-sunk disabled:opacity-40">Reload</button>
       </div>
     </div>
   );

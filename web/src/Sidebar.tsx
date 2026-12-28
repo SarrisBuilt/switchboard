@@ -1,11 +1,12 @@
 // Session list, in three views. All: "Needs you" queue, what was left unfinished, the recent ones, groups, ungrouped,
 // archived. Active: what is going on now. Recent: every session by time. Search flattens everything.
-import { Fragment, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
+// "Show: All, Gemini, Claude" (by the names the owner gave them) is a layer over all of them (boss-filter.ts): it decides what is shown, never what the bulk actions touch.
+import { Fragment, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
 import {
-  useStore, select, openSession, setQuery, toggleCollapsed, toggleArchived, toggleOlder, rename, moveToGroup, setPinned, setArchived, setDone, setSidebarTab,
+  useStore, select, openSession, setQuery, toggleCollapsed, toggleArchived, toggleOlder, rename, moveToGroup, setPinned, setArchived, setDone, setSidebarTab, setBossFilter,
   createGroup, renameGroup, deleteGroup, reorderGroups, setNewDraft, setBoss, takeOverAll, askNotifications, archiveIdle, idleFor, type Session, type Group, type Found, type SidebarTab,
 } from './store';
-import { Icon, Flask, Spark, GroupTag, BossTag, CrewTag, bossOf, isVoiceGroup, StateWord, StatusDot, WHERE, ago, clock, isTouch, useNow, ConfirmModal, PromptModal } from './ui';
+import { Icon, Emblem, GroupTag, BossTag, CrewTag, bossOf, isVoiceGroup, StateWord, StatusDot, WHERE, ago, clock, isTouch, useNow, ConfirmModal, PromptModal } from './ui';
 import { fullNameOf, nameOf } from './called';
 import { rowWord, recent, activeSections, timeBucket, unfinished, leftOf, leftWord, needsYouSummary, type TimeBucket } from './status';
 import { Menu, type MenuItem } from './Menu';
@@ -15,6 +16,7 @@ import { HealthStrip, HealthPanel } from './Health';
 import { planWindows } from './limits';
 import { failures, open, waitingTotal } from './tape';
 import { tree } from './tree';
+import { matchesBossFilter, bossFilterCounts, type BossFilter } from './boss-filter';
 import { tucked, crewFlags, crewActive, type CrewFlag } from './drawer';
 
 const OLD = 14 * 86400_000;
@@ -23,6 +25,7 @@ const LEFT_SHOWN = 6; // the Left unfinished tray shows this many until opened u
 const RECENT_STEP = 15; // the All view's Recent section opens with this many and grows by as many
 const TIMELINE_STEP = 25; // the same for the Recent view
 const TABS: [SidebarTab, string][] = [['all', 'All'], ['active', 'Active'], ['recent', 'Recent']];
+const SHOW: BossFilter[] = ['all', 'gemini', 'claude'];
 const BUCKETS: Record<TimeBucket, string> = { today: 'Today', yesterday: 'Yesterday', week: 'Last 7 days', older: 'Earlier' };
 const MORE = 'px-4 py-1 text-xs text-faint hover:text-ink';
 const live = (s: Session) => s.where !== 'closed';
@@ -37,6 +40,7 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
   const hits = useStore((s) => s.hits);
   const current = useStore((s) => s.current);
   const tab = useStore((s) => s.sidebarTab);
+  const only = useStore((s) => s.bossFilter);
   const collapsed = useStore((s) => s.collapsed);
   const showArchived = useStore((s) => s.showArchived);
   const showOlder = useStore((s) => s.showOlder);
@@ -50,6 +54,8 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
   const [usage, setUsage] = useState(false);
   const [healthOpen, setHealthOpen] = useState(false);
   const [ask, setAsk] = useState<Ask | null>(null);
+  // What a locked phone may not do from here is out of sight below; a panel of it that is open closes.
+  useEffect(() => { if (locked) { setDevices(false); setHealthOpen(false); setAsk(null); setAddingGroup(false); } }, [locked]);
   const askGroup = (sid: string) => setAsk({ what: 'newGroup', sid });
   const [recentShown, setRecentShown] = useState(RECENT_STEP);
   const [timelineShown, setTimelineShown] = useState(TIMELINE_STEP);
@@ -59,7 +65,11 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
   const all = useMemo(() => Object.values(sessions).filter((s) => !s.automation || s.where !== 'closed'), [sessions]);
   // A worker of a chat that is still there lives in that chat (its drawer), not in the lists. Needs you
   // still shows one that asks something, so it is never missed; opening it opens its boss's chat.
-  const listed = useMemo(() => all.filter((s) => !tucked(s, sessions)), [all, sessions]);
+  const everyone = useMemo(() => all.filter((s) => !tucked(s, sessions)), [all, sessions]);
+  const counts = useMemo(() => bossFilterCounts(everyone, sessions), [everyone, sessions]);
+  // From here on only the chats of the boss picked. What acts on many chats at once (below) goes on reading `all`.
+  const shownAll = useMemo(() => all.filter((s) => matchesBossFilter(s, only, sessions)), [all, only, sessions]);
+  const listed = useMemo(() => everyone.filter((s) => matchesBossFilter(s, only, sessions)), [everyone, only, sessions]);
   const flags = useMemo(() => crewFlags(sessions), [sessions]);
   const activeCrew = useMemo(() => crewActive(sessions), [sessions]);
   const known = useMemo(() => new Set(groups.map((g) => g.id)), [groups]);
@@ -67,15 +77,16 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
   const found = useMemo(() => {
     if (!q) return null;
     return Object.values(sessions)
-      .filter((s) => [s.title, s.claudeTitle, s.firstPrompt, s.lastPrompt, s.liveName, s.id].some((x) => x?.toLowerCase().includes(q)))
+      .filter((s) => matchesBossFilter(s, only, sessions) && [s.title, s.claudeTitle, s.firstPrompt, s.lastPrompt, s.liveName, s.id].some((x) => x?.toLowerCase().includes(q)))
       .sort(order);
-  }, [sessions, q]);
+  }, [sessions, q, only]);
+  const said = useMemo(() => (hits?.sessions ?? []).filter((h) => sessions[h.id] && matchesBossFilter(sessions[h.id], only, sessions)), [hits, only, sessions]);
   const left = useMemo(() => unfinished(listed), [listed]);
   const allRecent = useMemo(() => recent(listed, Infinity), [listed]);
   // The Active view shows each session once, so what is in Needs you (a tucked worker included) leaves the other two.
   const { queue, inPlay, lastDay, count: activeCount } = useMemo(
-    () => activeSections(all, listed, { currentId: current, now, crewActive: activeCrew }),
-    [all, listed, current, now, activeCrew],
+    () => activeSections(shownAll, listed, { currentId: current, now, crewActive: activeCrew }),
+    [shownAll, listed, current, now, activeCrew],
   );
   const byGroup = useMemo(() => {
     const m = new Map<string | null, Session[]>();
@@ -92,6 +103,7 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
   // Live sessions run by other programs (fleet runs, scripts): shown, but kept apart.
   const others = useMemo(() => listed.filter((s) => s.automation && !s.archived).sort(order), [listed]);
 
+  // Of every chat, whatever the list shows: a filter never changes what a bulk action would do.
   const idleTerminals = useMemo(() => all.filter((s) => s.where === 'terminal' && s.status === 'idle' && !s.bgTasks && !s.archived).length, [all]);
   const working = useMemo(() => all.filter((s) => s.status === 'busy' && !s.archived).length, [all]);
   const stale = useMemo(() => all.filter((s) => idleFor(s, STALE_DAYS) && s.id !== current).length, [all, current]);
@@ -116,7 +128,7 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
     // The pinned ones (and the branches under them) sit above a line; it ends at the first row that is neither.
     const cut = timeline ? 0 : rows.findIndex((r) => !r.depth && !r.s.pinned);
     return (
-      <GroupBlock key={key} dropTo={group ? group.id : null} canDrop={!tray && !timeline} className={tray ? 'mx-1.5 mt-2 border border-line bg-bg pb-1 [&_[data-sid]]:mx-0' : ''}>
+      <GroupBlock key={key} dropTo={group ? group.id : null} canDrop={!tray && !timeline && !locked} className={tray ? 'mx-1.5 mt-2 border border-line bg-white/[.025] pb-1 shadow-[var(--hi)] [&_[data-sid]]:mx-0' : ''}>
         <div className={`group/h flex items-center gap-1 px-2 pb-1 ${tray ? 'pt-2' : 'pt-3'}`}>
           <button onClick={() => toggleCollapsed(key)} className={`flex min-w-0 flex-1 items-center gap-1 text-left text-xs font-bold hover:text-ink ${key === 'queue' ? 'text-warn-ink' : tray ? 'text-ink' : 'text-mute'}`}>
             <Icon name="chevron" size={12} className={`shrink-0 transition-transform ${isCollapsed ? '' : 'rotate-90'}`} />
@@ -124,7 +136,7 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
             <span className="truncate">{title}</span>
             <span className="font-normal text-faint">{xs.length}</span>
           </button>
-          {group && (
+          {group && !locked && (
             <Menu
               items={[
                 { label: 'Rename group', onClick: () => setAsk({ what: 'rename', group }) },
@@ -149,7 +161,7 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
                 <Row s={s} depth={depth} active={s.id === current} groups={groups} onNewGroup={askGroup} showTag={tray || timeline} why={leftTray} showSummary={key === 'queue'} crew={flags.get(s.id)} />
               </Fragment>
             ))}
-            {!shown.length && <div className="px-4 py-1 text-xs text-faint">{group ? 'Drag sessions here' : 'Nothing here'}</div>}
+            {!shown.length && <div className="px-4 py-1 text-xs text-faint">{group && !locked ? 'Drag sessions here' : 'Nothing here'}</div>}
             {paged && (older > 0 || recentShown > RECENT_STEP) && (
               <div className="flex flex-wrap">
                 {older > 0 && <button onClick={() => setRecentShown(recentShown + RECENT_STEP)} className={MORE}>{moreWord(RECENT_STEP, older)}</button>}
@@ -168,17 +180,17 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
   };
 
   return (
-    <aside className="safe-t glow flex h-full min-h-0 flex-col border-r border-line bg-panel">
-      {devices && <DevicesPanel onClose={() => setDevices(false)} />}
+    <aside className="glass safe-t flex h-full min-h-0 flex-col overflow-hidden max-md:border-0 md:rounded-2xl">
+      {devices && !locked && <DevicesPanel onClose={() => setDevices(false)} />}
       {usage && <UsagePanel onClose={() => setUsage(false)} />}
-      {healthOpen && <HealthPanel onClose={() => setHealthOpen(false)} />}
-      {ask?.what === 'rename' && (
+      {healthOpen && !locked && <HealthPanel onClose={() => setHealthOpen(false)} />}
+      {!locked && ask?.what === 'rename' && (
         <PromptModal title="Rename group" label="Group name" initialValue={ask.group.name} submitLabel="Rename" maxLength={60} onSubmit={async (name) => { await renameGroup(ask.group.id, name); }} onClose={() => setAsk(null)} />
       )}
-      {ask?.what === 'newGroup' && (
+      {!locked && ask?.what === 'newGroup' && (
         <PromptModal title="New group" label="Group name" submitLabel="Create and move" maxLength={60} onSubmit={async (name) => { const gid = await createGroup(name); if (gid) await moveToGroup(ask.sid, gid); }} onClose={() => setAsk(null)} />
       )}
-      {ask?.what === 'takeOver' && (
+      {!locked && ask?.what === 'takeOver' && (
         <ConfirmModal
           title={`Take over ${ask.n} idle terminal session${ask.n > 1 ? 's' : ''}?`}
           message="Their terminal tabs drop to a shell prompt; each continues here with its history. Busy ones, ones waiting for an answer, and ones with background tasks stay in the terminal."
@@ -188,40 +200,25 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
         />
       )}
       <div className="flex items-center gap-2 px-3 pt-3 pb-2">
-        {boss === 'gemini'
-          ? <Spark size={20} live={connected && working > 0} title={!connected ? 'Reconnecting' : working ? `Connected, ${working} working` : 'Connected'} className={connected ? '' : 'pulse'} />
-          : <Flask size={20} live={connected && working > 0} title={!connected ? 'Reconnecting' : working ? `Connected, ${working} working` : 'Connected'} className={connected ? 'text-accent' : 'pulse text-danger'} />}
-        <span className="font-bold tracking-tight">Switch<span className="font-normal text-mute">board</span></span>
-        <button onClick={() => setDevices(true)} className="ml-auto flex items-center gap-1 rounded-md border border-line px-2 py-1 text-xs text-mute hover:bg-sunk hover:text-ink" title="Phone and other devices" aria-label="Phone and other devices">
+        <Emblem size={28} live={connected && working > 0} title={!connected ? 'Reconnecting' : working ? `Connected, ${working} working` : 'Connected'} className={connected ? '' : 'pulse text-danger'} />
+        <span className="mr-auto truncate font-bold tracking-tight">Switch<span className="font-normal text-mute">board</span></span>
+        {!locked && <button onClick={() => setDevices(true)} className="flex items-center gap-1 rounded-lg border border-line px-2 py-1 text-xs text-mute hover:bg-sunk hover:text-ink" title="Phone and other devices" aria-label="Phone and other devices">
           <Icon name="phone" size={13} /> Phone
-        </button>
+        </button>}
         <button
           onClick={() => { setNewDraft({ name: '', groupId: null }); select('new'); }}
-          data-who={boss} className="new flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold hover:opacity-90"
+          className="bright flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold"
         >
           <Icon name="plus" size={13} /> New
         </button>
       </div>
-      {!locked && (
-        <div className="px-3 pb-2">
-          <div role="radiogroup" aria-label="Who runs new chats" className="boss grid grid-cols-2 gap-1 rounded-full bg-sunk p-1 text-xs">
-            {(['claude', 'gemini'] as const).map((b) => (
-              <button key={b} data-who={b} role="radio" aria-checked={boss === b} onClick={() => boss !== b && setBoss(b)}
-                title={`${fullNameOf(b)} runs every new chat.${b === 'gemini' ? ` ${nameOf('claude')} only writes code; Astra reviews it.` : ''}`}
-                className={`rounded-full px-2 py-1 font-bold transition-colors max-md:py-1.5 ${boss === b ? 'shadow-sm' : 'text-mute hover:text-ink'}`}>
-                {nameOf(b)}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-      {fleet && (
+      {fleet && !locked && (
         <div className="px-3 pb-2">
           <button
             // The owner's own fleet page when the reading names one (a dashboard, say), else the Fleet screen here.
             onClick={() => (fleet.tape?.home ? window.open(fleet.tape.home, '_blank', 'noopener') : select('fleet'))}
             aria-current={current === 'fleet' ? 'page' : undefined}
-            className={`flex w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-md border px-2 py-1.5 text-left text-xs max-md:py-2 ${current === 'fleet' ? 'border-accent bg-accent-soft' : 'border-line hover:bg-sunk'}`}
+            className={`flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-md border px-2 py-1.5 text-left text-xs max-md:py-2 ${current === 'fleet' ? 'border-accent bg-accent-soft' : 'border-line hover:bg-sunk'}`}
             title={fleet.tape?.home ? 'Open the fleet in its own app (new tab)' : 'What your agents and timed jobs did, and what waits on you'}
           >
             <Icon name="lanes" size={13} className="text-mute" /> <span className="font-bold">Fleet</span>
@@ -237,7 +234,7 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
           </button>
         </div>
       )}
-      {idleTerminals > 0 && (
+      {idleTerminals > 0 && !locked && (
         <div className="px-3 pb-2">
           <button
             onClick={() => setAsk({ what: 'takeOver', n: idleTerminals })}
@@ -249,7 +246,7 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
         </div>
       )}
       <div className="px-3 pb-1">
-        <label className="flex items-center gap-2 rounded-lg border border-line bg-bg px-2.5 py-1.5 focus-within:border-accent">
+        <label className="flex items-center gap-2 rounded-xl border border-line bg-bg px-2.5 py-1.5 focus-within:border-accent">
           <Icon name="search" size={14} className="text-faint" />
           <input
             ref={searchRef}
@@ -263,17 +260,19 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
         </label>
       </div>
       {!found && <Tabs tab={tab} count={activeCount} />}
+      <BossPills only={only} counts={counts} />
       {/* Keyed by view, so each opens at its top. */}
       <nav key={tab} aria-label="Sessions" className="min-h-0 flex-1 overflow-y-auto pb-6">
         {found ? (
           <div className="pt-2">
             {found.map((s) => <Row key={s.id} s={s} active={s.id === current} groups={groups} onNewGroup={askGroup} showGroup crew={flags.get(s.id)} />)}
-            {!found.length && !hits?.sessions.length && !hits?.failed && <div className="px-4 py-3 text-faint">{hits || q.length < 2 ? 'No match' : 'Searching…'}</div>}
+            {!found.length && !said.length && !hits?.failed && (!hits && q.length >= 2 ? <div className="px-4 py-3 text-faint">Searching…</div>
+              : only !== 'all' ? <NoneOf only={only} what="match that search" /> : <div className="px-4 py-3 text-faint">No match</div>)}
             {hits?.failed && <div className="px-4 py-3 text-xs text-faint">Could not search inside conversations just now. Titles above are still filtered.</div>}
-            {hits && hits.sessions.length > 0 && (
+            {hits && said.length > 0 && (
               <>
                 <div className="px-3 pt-3 pb-1 text-xs font-bold text-mute">In conversations</div>
-                {hits.sessions.map((h) => sessions[h.id] && <FoundIn key={h.id} h={h} s={sessions[h.id]} q={hits.q} />)}
+                {said.map((h) => <FoundIn key={h.id} h={h} s={sessions[h.id]} q={hits.q} />)}
               </>
             )}
             {hits && hits.indexing > 0 && (
@@ -285,7 +284,7 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
             {queue.length > 0 && section('queue', 'Needs you', queue)}
             {inPlay.length > 0 && section('inplay', 'In play', inPlay)}
             {lastDay.length > 0 && section('lastday', 'Last 24 hours', lastDay)}
-            {!activeCount && <div className="px-4 py-3 text-xs text-faint">Nothing active in the last 24 hours. Switch to Recent or All to browse older chats.</div>}
+            {!activeCount && (only !== 'all' ? <NoneOf only={only} what="were active in the last 24 hours" /> : <div className="px-4 py-3 text-xs text-faint">Nothing active in the last 24 hours. Switch to Recent or All to browse older chats.</div>)}
           </div>
         ) : tab === 'recent' ? (
           <div role="tabpanel" id="session-view" aria-labelledby="session-tab-recent">
@@ -293,7 +292,7 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
               const b = timeBucket(s.lastAt, now);
               return (
                 <Fragment key={s.id}>
-                  {(!i || timeBucket(xs[i - 1].lastAt, now) !== b) && <div className="sticky top-0 z-10 bg-panel px-3 pt-3 pb-1 text-xs font-bold text-mute">{BUCKETS[b]}</div>}
+                  {(!i || timeBucket(xs[i - 1].lastAt, now) !== b) && <div className="sticky top-0 z-10 bg-solid px-3 pt-3 pb-1 text-xs font-bold text-mute">{BUCKETS[b]}</div>}
                   <Row s={s} active={s.id === current} groups={groups} onNewGroup={askGroup} showTag crew={flags.get(s.id)} />
                 </Fragment>
               );
@@ -304,17 +303,19 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
                 <button onClick={() => setTimelineShown(Infinity)} className={MORE}>Show all</button>
               </div>
             )}
-            {!allRecent.length && <div className="px-4 py-3 text-xs text-faint">No sessions yet.</div>}
+            {!allRecent.length && (only !== 'all' ? <NoneOf only={only} what="here yet" /> : <div className="px-4 py-3 text-xs text-faint">No sessions yet.</div>)}
           </div>
         ) : (
           <div role="tabpanel" id="session-view" aria-labelledby="session-tab-all">
             {queue.length > 0 && section('queue', 'Needs you', queue)}
             {left.length > 0 && section('left', 'Left unfinished', left)}
             {allRecent.length > 0 && section('recent', 'Recent', allRecent)}
-            {groups.map((g, i) => section(`g:${g.id}`, g.name, byGroup.get(g.id) ?? [], g, i))}
-            {section('ungrouped', groups.length ? 'No group' : 'Sessions', byGroup.get(null) ?? [])}
+            {/* An empty group is still a place to drop a chat, so it goes only while a filter is what emptied it. */}
+            {groups.map((g, i) => (only === 'all' || byGroup.has(g.id)) && section(`g:${g.id}`, g.name, byGroup.get(g.id) ?? [], g, i))}
+            {(only === 'all' || byGroup.has(null)) && section('ungrouped', groups.length ? 'No group' : 'Sessions', byGroup.get(null) ?? [])}
             {others.length > 0 && section('others', 'Other programs', others)}
-            <div className="mt-3 px-3">
+            {only !== 'all' && !queue.length && !allRecent.length && !others.length && <NoneOf only={only} what="here yet" />}
+            {!locked && <div className="mt-3 px-3">
               {addingGroup ? (
                 <input
                   autoFocus
@@ -331,8 +332,8 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
                   <Icon name="plus" size={12} /> New group
                 </button>
               )}
-            </div>
-            {stale > 0 && (
+            </div>}
+            {stale > 0 && !locked && (
               <button onClick={() => archiveIdle(STALE_DAYS)} className="mt-2 flex items-center gap-1 px-3 py-1 text-xs text-faint hover:text-ink" title="Closed, unpinned sessions with nothing new for a week. One undo brings them all back.">
                 <Icon name="archive" size={12} /> Archive {stale} idle over {STALE_DAYS} days
               </button>
@@ -349,7 +350,7 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
         )}
       </nav>
       <div className="safe-b border-t border-line">
-        <HealthStrip onOpen={() => setHealthOpen(true)} />
+        {!locked && <HealthStrip onOpen={() => setHealthOpen(true)} />}
         {/* A window and its number never part ways when the line wraps. */}
         <button onClick={() => setUsage(true)} className="flex w-full flex-wrap gap-x-3 gap-y-1 px-3 py-1.5 text-left text-[11px] text-mute hover:bg-sunk hover:text-ink" title="Open usage: reset times, by model, other tools">
           {plan.length ? <span>Claude used:</span> : 'Usage'}
@@ -362,6 +363,20 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
             </span>
           ))}
         </button>
+        {!locked && (
+          <div className="flex items-center justify-between gap-2 px-3 pt-0.5 pb-2 text-[11px] text-faint">
+            <span id="boss-switch">New chats go to</span>
+            <div role="radiogroup" aria-labelledby="boss-switch" className="grid grid-cols-2 gap-0.5 rounded-lg border border-line bg-bg p-0.5">
+              {(['gemini', 'claude'] as const).map((b) => (
+                <button key={b} data-boss={b} role="radio" aria-checked={boss === b} onClick={() => boss !== b && setBoss(b)}
+                  title={`${fullNameOf(b)} runs every new chat.${b === 'gemini' ? ` ${nameOf('claude')} only writes code; Astra reviews it.` : ''}`}
+                  className="pick rounded-md px-3 py-px max-md:py-1.5">
+                  {nameOf(b)}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </aside>
   );
@@ -383,10 +398,10 @@ function Tabs({ tab, count }: { tab: SidebarTab; count: number }) {
   };
   return (
     <div className="px-3 pt-1 pb-1">
-      <div role="tablist" aria-label="Session view" onKeyDown={onKeyDown} className="grid grid-cols-3 gap-1 rounded-lg bg-sunk p-0.5 text-xs">
+      <div role="tablist" aria-label="Session view" onKeyDown={onKeyDown} className="grid grid-cols-3 gap-1 rounded-xl border border-line bg-bg p-0.5 text-xs">
         {TABS.map(([k, label]) => (
           <button key={k} id={`session-tab-${k}`} role="tab" aria-selected={tab === k} aria-controls={tab === k ? 'session-view' : undefined} tabIndex={tab === k ? 0 : -1} onClick={() => setSidebarTab(k)}
-            className={`flex items-center justify-center gap-1 rounded-md px-2 py-1 font-bold transition-colors max-md:py-1.5 ${tab === k ? 'bg-bg text-ink shadow-sm' : 'text-mute hover:text-ink'}`}>
+            className={`flex items-center justify-center gap-1 rounded-[.6rem] px-2 py-1 font-bold transition-colors max-md:py-1.5 ${tab === k ? 'bg-sunk text-ink shadow-[var(--hi)]' : 'text-mute hover:text-ink'}`}>
             {label}
             {k === 'active' && count > 0 && <span className="rounded-full bg-accent-soft px-1.5 text-[11px] text-accent-ink">{count}</span>}
           </button>
@@ -395,6 +410,29 @@ function Tabs({ tab, count }: { tab: SidebarTab; count: number }) {
     </div>
   );
 }
+
+/** Whose chats the list shows, over whichever view or search is up. The counts are of chats not archived. */
+function BossPills({ only, counts }: { only: BossFilter; counts: Record<BossFilter, number> }) {
+  return (
+    <div role="group" aria-label="Show chats with" className="flex items-center gap-1 px-3 pt-0.5 pb-1.5 text-xs text-faint">
+      <span className="mr-auto pl-1" aria-hidden="true">Show</span>
+      {SHOW.map((k) => (
+        <button key={k} data-boss={k === 'all' ? 'neutral' : k} aria-pressed={only === k} onClick={() => setBossFilter(k)} className="pick flex items-center gap-1.5 rounded-full px-2.5 py-0.5 max-md:py-1.5">
+          {k !== 'all' && <span aria-hidden="true" className="size-1.5 rounded-full bg-accent opacity-80" />}
+          {k === 'all' ? 'All' : nameOf(k)} <span className="text-[11px] tabular-nums opacity-85">{counts[k]}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** The boss filter left nothing to show: says so, and takes it off. */
+const NoneOf = ({ only, what }: { only: BossFilter; what: string }) => (
+  <div className="flex flex-col items-center gap-3 px-4 py-6 text-center text-xs text-mute">
+    <p>No {only === 'all' ? '' : nameOf(only)} chats {what}.</p>
+    <button onClick={() => setBossFilter('all')} className="bright rounded-lg px-3 py-1.5 font-bold">Show all chats</button>
+  </div>
+);
 
 function move(groups: Group[], i: number, d: number) {
   const ids = groups.map((g) => g.id);
@@ -454,7 +492,9 @@ function FoundIn({ h, s, q }: { h: Found; s: Session; q: string }) {
 /** `showSummary`: show under the title what it needs from the owner (the Needs you tray). */
 /** `crew`: one of its workers needs an answer, is being tried again, or is working (the worker itself stays off the list). */
 function Row({ s, active, groups, onNewGroup, showGroup, showTag, why, showSummary, crew, depth = 0 }: { s: Session; active: boolean; groups: Group[]; onNewGroup: (sid: string) => void; showGroup?: boolean; showTag?: boolean; why?: boolean; showSummary?: boolean; crew?: CrewFlag; depth?: number }) {
+  const locked = useStore((st) => st.phoneLocked); // then a row only opens its chat
   const [editing, setEditing] = useState(false);
+  useEffect(() => { if (locked) setEditing(false); }, [locked]);
   const input = useRef<HTMLInputElement>(null);
   const group = groups.find((g) => g.id === s.groupId);
   const groupName = group?.name;
@@ -487,18 +527,18 @@ function Row({ s, active, groups, onNewGroup, showGroup, showTag, why, showSumma
     <div
       data-sid={s.id}
       data-boss={bossOf(s)}
-      draggable={!editing && !isTouch()}
+      draggable={!editing && !isTouch() && !locked}
       onDragStart={(e) => { e.dataTransfer.setData('application/x-sb-session', s.id); e.dataTransfer.effectAllowed = 'move'; }}
       onClick={() => !editing && openSession(s.id)}
       // Indented under its parent (the row's own margin is 0.375rem); three levels at most, so the title keeps its room.
       style={depth ? { marginLeft: `${0.375 + Math.min(depth, 3) * 0.875}rem` } : undefined}
-      className={`group/r relative mx-1.5 flex min-h-11 cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 md:min-h-0 ${active ? 'bg-accent-soft' : 'hover:bg-sunk/60'}`}
+      className={`group/r relative mx-1.5 flex min-h-11 cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 md:min-h-0 border ${active ? 'border-line bg-sunk shadow-[var(--hi)]' : 'border-transparent hover:bg-sunk/60'}`}
     >
       {active && <span className="absolute top-1.5 bottom-1.5 left-0 w-0.5 rounded bg-accent" />}
       <StatusDot s={s} />
       <BossTag s={s} />
       <div className="min-w-0 flex-1">
-        {editing ? (
+        {editing && !locked ? (
           <input
             ref={input}
             autoFocus
@@ -513,7 +553,7 @@ function Row({ s, active, groups, onNewGroup, showGroup, showTag, why, showSumma
             className="w-full rounded border border-accent bg-bg px-1 outline-none"
           />
         ) : (
-          <div className={`truncate ${s.unread ? 'font-bold' : ''} ${s.archived ? 'text-mute' : ''}`} onDoubleClick={(e) => { e.stopPropagation(); setEditing(true); }}>
+          <div className={`truncate ${s.unread ? 'font-bold' : ''} ${s.archived ? 'text-mute' : ''}`} onDoubleClick={(e) => { e.stopPropagation(); setEditing(!locked); }}>
             {s.pinned && <><Icon name="pin" size={12} className="mr-1 inline -translate-y-px text-accent-ink" /><span className="sr-only">Pinned: </span></>}
             {s.branchOf && <><Icon name="branch" size={12} className="mr-1 inline -translate-y-px text-faint" /><span className="sr-only">Branch: </span></>}
             {s.title}
@@ -535,14 +575,14 @@ function Row({ s, active, groups, onNewGroup, showGroup, showTag, why, showSumma
           : (s.where === 'background' || s.where === 'headless') && WHERE[s.where]}
         {word ? <StateWord w={word} /> : ago(s.lastAt)}
       </span>
-      <Menu
+      {!locked && <Menu
         items={items}
         trigger={(open) => (
           <button onClick={open} aria-label="Session menu" className={`shrink-0 rounded p-0.5 text-faint hover:bg-panel hover:text-ink ${isTouch() ? '' : 'opacity-0 group-hover/r:opacity-100'}`}>
             <Icon name="more" size={14} />
           </button>
         )}
-      />
+      />}
     </div>
   );
 }

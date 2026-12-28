@@ -1,11 +1,12 @@
 // The transcript: prompts, replies, tool cards, notes, the live overlay and unsent messages.
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { get, useStore, loadEarlier, dropPending, retryPending, branch, select, openSession, openDrawer, closeDrawer, clearHeartbeat, type Conv, type Focus, type Item, type Overlay, type Pending } from './store';
+import { get, useStore, loadEarlier, dropPending, retryPending, branch, select, openSession, openDrawer, closeDrawer, clearHeartbeat, answerOption, type Conv, type Focus, type Item, type Overlay, type Pending } from './store';
 import { Icon, Flask, Markdown, Toasts, clock, isTouch, fileSize, copyText } from './ui';
 import { InteractionCard } from './Interactions';
 import { rows, kinds, toolKind, kindLabel } from './runs';
 import { diffLines, type DiffResult } from './diff';
 import { parseEditTool, isNewlineOnlyEdit } from './tool-diff';
+import { openDecision, type OpenDecision } from './decision-options';
 import { classifyOrigin, originNavTarget, type OriginTone } from './origins';
 
 const toolLabel = (name = '') => name.startsWith('mcp__') ? name.slice(5).replace('__', ' · ') : name;
@@ -13,7 +14,7 @@ const toolLabel = (name = '') => name.startsWith('mcp__') ? name.slice(5).replac
 const NONE: Pending[] = [];
 const PEEK = 6;
 const FAILURES = '__failures__'; // what a stretch is opened to when only its failed calls show
-const MINI = 'flex shrink-0 items-center gap-1 rounded-md border border-line bg-panel px-1.5 py-0.5 text-[11px] text-mute hover:text-ink';
+const MINI = 'flex shrink-0 items-center gap-1 rounded-md border border-line bg-solid px-1.5 py-0.5 text-[11px] text-mute hover:text-ink';
 
 /** Scroll a search hit into view and mark the searched words in it (browsers without the CSS Custom Highlight API show the outline only). */
 function showHit(box: HTMLElement, el: Element, words: string[]) {
@@ -56,6 +57,11 @@ export function Conversation({ id, conv: shownConv }: { id: string; conv: Conv |
   const carried = useMemo(() => (inherited ? rows((conv?.items ?? []).slice(0, cut)) : []), [conv?.items, cut, inherited]);
   // Entries holding a call: a reply in one of them is no place to branch from (the call's answer would be cut off).
   const calling = useMemo(() => new Set((conv?.items ?? []).filter((it) => it.k === 'tool').map((it) => it.key.split(':')[0])), [conv?.items]);
+  // The question waiting on them, if there is one with lettered options: its reply gets the buttons.
+  const phoneLocked = useStore((st) => st.phoneLocked);
+  const decision = useMemo(() => openDecision(conv?.items ?? []), [conv?.items]);
+  const live = !!conv?.overlay && !conv.items.some((i) => i.mid === conv.overlay!.mid && i.bi === conv.overlay!.idx);
+  const ask = s && !phoneLocked && !live && !conv?.interactions.length && pending.every((p) => p.state === 'failed') ? decision : null;
 
   // Keep the view pinned to the bottom while new output arrives, unless the owner scrolled up.
   // A search hit goes first, once: its message, not the bottom.
@@ -75,7 +81,16 @@ export function Conversation({ id, conv: shownConv }: { id: string; conv: Conv |
     }
     prevFirst.current = first;
     prevHeight.current = el.scrollHeight;
-  }, [conv?.items, conv?.overlay, pending, conv?.interactions]);
+  }, [conv?.items, conv?.overlay, pending, conv?.interactions, ask, s?.status]);
+
+  // Pinned stays pinned when the room for it changes too (the voice stage above the message box comes and goes).
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const seen = new ResizeObserver(() => { if (stick.current) el.scrollTop = el.scrollHeight; });
+    seen.observe(el);
+    return () => seen.disconnect();
+  }, [conv?.id]);
 
   useEffect(() => { stick.current = true; setShowJump(false); setInherited(false); if ('highlights' in CSS) CSS.highlights.delete('hit'); }, [conv?.id]);
 
@@ -94,12 +109,12 @@ export function Conversation({ id, conv: shownConv }: { id: string; conv: Conv |
     const prev = Array.isArray(before) ? before[before.length - 1] : before;
     return Array.isArray(row)
       ? <ToolRun key={row[0].key} run={row} prev={prev} focus={conv.focus} />
-      : <ItemView key={row.key} it={row} prev={prev} hit={row.key === conv.focus?.key} cuttable={row.k === 'text' && !calling.has(row.key.split(':')[0])} />;
+      : <ItemView key={row.key} it={row} prev={prev} hit={row.key === conv.focus?.key} cuttable={row.k === 'text' && !calling.has(row.key.split(':')[0])} ask={ask?.key === row.key ? ask : undefined} />;
   });
   return (
     <ConvId.Provider value={id}>
     <div className="relative min-h-0 flex-1">
-      <div ref={box} onScroll={onScroll} className="h-full overflow-y-auto overscroll-contain px-3 py-4 md:px-8">
+      <div ref={box} onScroll={onScroll} className="fade h-full overflow-y-auto overscroll-contain px-3 py-4 md:px-8">
         <div className="mx-auto flex max-w-4xl flex-col gap-2.5">
           {conv.start > 0 && (
             <button onClick={() => loadEarlier(id)} className="self-center rounded-full border border-line px-3 py-1 text-xs text-mute hover:text-ink">
@@ -115,7 +130,7 @@ export function Conversation({ id, conv: shownConv }: { id: string; conv: Conv |
           {conv.loading && !items.length && <div className="py-16 text-center text-faint">Loading…</div>}
           {carried.length > 0 && <>{draw(carried)}<Rule text="Branched here" /></>}
           {draw(own)}
-          {conv.overlay && !items.some((i) => i.mid === conv.overlay!.mid && i.bi === conv.overlay!.idx) && <OverlayView o={conv.overlay} />}
+          {live && <OverlayView o={conv.overlay!} />}
           {conv.interactions.map((it) => <InteractionCard key={it.requestId} id={conv.id} it={it} />)}
           {pending.map((p) => <PendingView key={p.uuid} id={conv.id} p={p} busy={s?.status === 'busy'} />)}
           {s?.status === 'busy' && s.where === 'here' && !conv.overlay && !pending.some((p) => p.state !== 'accepted') && (
@@ -126,7 +141,7 @@ export function Conversation({ id, conv: shownConv }: { id: string; conv: Conv |
       {showJump && (
         <button
           onClick={() => { const el = box.current!; el.scrollTop = el.scrollHeight; stick.current = true; setShowJump(false); }}
-          className="absolute right-4 bottom-3 rounded-full border border-line bg-panel px-3 py-1 text-xs shadow"
+          className="absolute right-4 bottom-3 pop rounded-full px-3 py-1 text-xs"
         >
           ↓ Latest
         </button>
@@ -142,9 +157,9 @@ function stamp(it: Item, prev?: Item) {
   return gap && it.at ? <div className="mt-2 text-center text-[11px] text-faint">{new Date(it.at).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</div> : null;
 }
 
-const ItemView = memo(function ItemView({ it, prev, hit, inRun, cuttable }: { it: Item; prev?: Item; hit?: boolean; inRun?: boolean; cuttable?: boolean }) {
+const ItemView = memo(function ItemView({ it, prev, hit, inRun, cuttable, ask }: { it: Item; prev?: Item; hit?: boolean; inRun?: boolean; cuttable?: boolean; ask?: OpenDecision }) {
   // No box of its own (the column's spacing stays); the key is how a search hit finds its message.
-  return <div data-key={it.key} className={hit ? 'hit contents' : 'contents'}>{stamp(it, prev)}{itemBody(it, inRun, cuttable)}</div>;
+  return <div data-key={it.key} className={hit ? 'hit contents' : 'contents'}>{stamp(it, prev)}{itemBody(it, inRun, cuttable, ask)}</div>;
 });
 
 /** The part a branch inherited from its parent, as one line: open it to read it, or go to the parent. */
@@ -163,21 +178,64 @@ function Carried({ parent, n, pending, open, onToggle }: { parent: string; n: nu
 }
 
 /** One of Claude's replies. A pointer resting on it (on a phone, a tap) offers to copy it, or to branch the conversation from it. */
-function Reply({ it, cuttable }: { it: Item; cuttable?: boolean }) {
+function Reply({ it, cuttable, ask }: { it: Item; cuttable?: boolean; ask?: OpenDecision }) {
   const id = useContext(ConvId);
+  const locked = useStore((st) => st.phoneLocked);
   const [acts, setActs] = useState(false);
   return (
     <div className="group/m relative" onClick={() => { if (isTouch()) setActs(!acts); }}>
       <Markdown text={it.text ?? ''} className="px-1" />
+      {ask && id && <DecisionBar key={ask.ref} id={id} ask={ask} />}
       {/* Unseen they take no tap, so a phone's first one only brings them up. */}
       <div onClick={(e) => e.stopPropagation()} className={`absolute top-0 right-0 flex gap-1 ${acts ? '' : 'pointer-events-none opacity-0 group-hover/m:pointer-events-auto group-hover/m:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100'}`}>
-        {cuttable && id && (
+        {cuttable && id && !locked && (
           <button onClick={() => branch(id, it.key)} title="A new session that knows everything up to this reply, and goes its own way from there" className={`${MINI} shadow-sm`}>
             <Icon name="branch" size={11} /> Branch from here
           </button>
         )}
         <button onClick={() => copyText(it.text ?? '', 'Copied reply')} title="Copy this reply as it was written (markdown)" className={`${MINI} shadow-sm`}>Copy</button>
       </div>
+    </div>
+  );
+}
+
+/** The lettered options of the question waiting on them, one button each: a tap sends that letter, once (POST /api/sessions/<id>/answer). */
+function DecisionBar({ id, ask }: { id: string; ask: OpenDecision }) {
+  const busy = useStore((st) => st.sessions[id]?.status === 'busy');
+  const [shut, setShut] = useState(false); // from the tap on; open again only when nothing was sent
+  const [status, setStatus] = useState('');
+  const tap = useRef<{ letter: string; uuid: string } | null>(null);
+  const sending = useRef(false); // a second tap can come before the buttons are drawn as off
+  const line = useRef<HTMLParagraphElement>(null);
+  useEffect(() => { if (status) line.current?.scrollIntoView({ block: 'nearest' }); }, [status]);
+  if (busy && !status) return null;
+  const choose = async (letter: string) => {
+    if (sending.current) return;
+    sending.current = true;
+    if (tap.current?.letter !== letter) tap.current = { letter, uuid: crypto.randomUUID() }; // the same option again is the same tap
+    setShut(true);
+    setStatus(`Sending ${letter}…`);
+    const r = await answerOption(id, ask.ref, letter, tap.current.uuid);
+    setStatus(r.text);
+    if (!r.final) { sending.current = false; setShut(false); }
+  };
+  return (
+    <div role="group" aria-label="Answer this question" onClick={(e) => e.stopPropagation()} className="mt-2 px-1">
+      <div className="flex flex-col gap-1.5 sm:flex-row sm:flex-wrap">
+        {ask.options.map((o) => (
+          <button
+            key={o.letter}
+            disabled={shut}
+            onClick={() => choose(o.letter)}
+            title={o.detail || undefined}
+            className={`min-w-0 rounded-lg border px-3 py-1.5 text-left disabled:opacity-50 sm:max-w-72 ${o.letter === ask.recommend ? 'border-accent/50 bg-accent-soft' : 'border-line bg-panel enabled:hover:bg-sunk'}`}
+          >
+            <span className="block font-bold">{o.letter}. {o.label}{o.letter === ask.recommend && <span className="ml-1.5 text-[11px] font-normal text-accent-ink">Recommended</span>}</span>
+            {o.detail && <span className="line-clamp-2 text-xs text-mute">{o.detail}</span>}
+          </button>
+        ))}
+      </div>
+      <p ref={line} role="status" className={status ? 'mt-1 text-xs text-mute' : 'sr-only'}>{status}</p>
     </div>
   );
 }
@@ -207,7 +265,7 @@ function ToolRun({ run, prev, focus }: { run: Item[]; prev?: Item; focus?: Focus
     <>
       {stamp(run[0], prev)}
       <div className="flex flex-col gap-1">
-        <div className="flex flex-wrap items-center gap-x-1 gap-y-0.5 text-xs">
+        <div className="flex w-fit max-w-full flex-wrap items-center gap-x-1 gap-y-0.5 rounded-xl border border-line bg-bg px-1 py-0.5 text-xs shadow-[var(--hi)]">
           {kinds(run).map(([kind, xs]) => {
             const [dot, state] = xs.some((it) => it.k === 'tool' && !it.done) ? ['bg-info pulse', 'running']
               : xs.some((it) => it.isError) ? ['bg-danger', 'with a failure'] : xs[0].k === 'think' ? ['bg-faint', ''] : ['bg-accent', 'done'];
@@ -300,13 +358,13 @@ function OriginCard({ it, origin }: { it: Item; origin: NonNullable<Item['origin
   );
 }
 
-function itemBody(it: Item, inRun?: boolean, cuttable?: boolean) {
+function itemBody(it: Item, inRun?: boolean, cuttable?: boolean, ask?: OpenDecision) {
   switch (it.k) {
     case 'user':
       if (it.origin) return <OriginCard it={it} origin={it.origin} />;
       return (
         <div className="mt-2 flex justify-end">
-          <div className="max-w-[88%] rounded-2xl rounded-br-md bg-user px-3.5 py-2 whitespace-pre-wrap break-words md:max-w-[75%]" title={clock(it.at)}>
+          <div className="max-w-[88%] rounded-2xl rounded-br-md bubble px-3.5 py-2 whitespace-pre-wrap break-words md:max-w-[75%]" title={clock(it.at)}>
             {it.imgs && <Pictures refs={it.imgs} className="mb-1.5" />}
             {it.files && <FileCards files={it.files} />}
             {it.text}
@@ -314,7 +372,7 @@ function itemBody(it: Item, inRun?: boolean, cuttable?: boolean) {
           </div>
         </div>
       );
-    case 'text': return <Reply it={it} cuttable={cuttable} />;
+    case 'text': return <Reply it={it} cuttable={cuttable} ask={ask} />;
     case 'think': return <Fold label="Thinking" body={it.text ?? ''} />;
     case 'tool': return <ToolCard it={it} inRun={inRun} />;
     case 'note': return <Note it={it} />;
@@ -376,12 +434,12 @@ function ToolCard({ it, inRun }: { it: Item; inRun?: boolean }) {
             </div>
             {diff?.fallback && <p className="text-mute">Diff too large to align line by line; showing raw JSON.</p>}
             {newlineOnly && <p className="text-mute">Only line endings or trailing newline changed; showing raw JSON.</p>}
-            {diff && !diff.fallback && !newlineOnly ? <DiffView diff={diff} /> : <pre className="max-h-72 overflow-auto rounded bg-sunk p-2 whitespace-pre-wrap break-words">{it.input}</pre>}
+            {diff && !diff.fallback && !newlineOnly ? <DiffView diff={diff} /> : <pre className="max-h-72 overflow-auto rounded-lg border border-line bg-bg p-2 whitespace-pre-wrap break-words">{it.input}</pre>}
           </div>
           {it.done ? (
             <div className="space-y-1">
               {it.result && <div className="flex justify-end"><button onClick={() => copyText(it.result!, 'Copied result')} aria-label="Copy result" className={MINI}>Copy</button></div>}
-              <pre className={`max-h-96 overflow-auto rounded p-2 whitespace-pre-wrap break-words ${it.isError ? 'bg-danger-soft' : 'bg-sunk'}`}>{it.result || '(no output)'}</pre>
+              <pre className={`max-h-96 overflow-auto rounded-lg border p-2 whitespace-pre-wrap break-words ${it.isError ? 'border-danger/30 bg-danger-soft' : 'border-line bg-bg'}`}>{it.result || '(no output)'}</pre>
             </div>
           ) : (
             <div className="text-faint">running…</div>
@@ -396,7 +454,7 @@ const DIFF_LINE = { ins: ['bg-accent-soft text-accent-ink', '+ '], del: ['bg-dan
 /** What an edit changed, line by line. */
 function DiffView({ diff }: { diff: DiffResult }) {
   return (
-    <pre className="max-h-96 overflow-auto rounded bg-sunk p-2 whitespace-pre-wrap break-words">
+    <pre className="max-h-96 overflow-auto rounded-lg border border-line bg-bg p-2 whitespace-pre-wrap break-words">
       {diff.lines.map((l, i) => {
         if (l.kind === 'fold') return <div key={i} className="text-faint italic">... {l.count} unchanged lines ...</div>;
         const [tone, mark] = DIFF_LINE[l.kind];
@@ -575,7 +633,7 @@ function PendingView({ id, p, busy }: { id: string; p: Pending; busy: boolean })
   const stuck = p.state === 'failed' || p.state === 'unknown';
   return (
     <div className="mt-2 flex flex-col items-end">
-      <div className={`max-w-[88%] rounded-2xl rounded-br-md px-3.5 py-2 whitespace-pre-wrap break-words md:max-w-[75%] ${p.state === 'failed' ? 'border border-danger/50 bg-danger-soft' : p.state === 'unknown' ? 'border border-warn/50 bg-warn-soft' : 'bg-user opacity-70'}`}>
+      <div className={`max-w-[88%] rounded-2xl rounded-br-md px-3.5 py-2 whitespace-pre-wrap break-words md:max-w-[75%] ${p.state === 'failed' ? 'border border-danger/50 bg-danger-soft' : p.state === 'unknown' ? 'border border-warn/50 bg-warn-soft' : 'bubble opacity-70'}`}>
         {p.images.length > 0 && (
           <div className="mb-1 flex gap-1">{p.images.map((u, i) => <img key={i} src={u} alt="" className="size-14 rounded object-cover" />)}</div>
         )}

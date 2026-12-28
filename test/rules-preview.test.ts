@@ -172,14 +172,14 @@ test('locking one page of a sign-in pushes a lock invalidation to every already-
   // Flush sibling socket B and unrelated device socket so any server push arrives before assertions.
   await b.ask({ t: 'unpeek', id: randomUUID() });
   await other.ask({ t: 'unpeek', id: randomUUID() });
-  assert.deepEqual(a.heard.filter((m) => m.t === 'lock'), [{ t: 'lock', on: true }]);
-  assert.deepEqual(b.heard.filter((m) => m.t === 'lock'), [{ t: 'lock', on: true }], 'sibling page hears the lock immediately');
+  assert.deepEqual(a.heard.filter((m) => m.t === 'lock'), [{ t: 'lock', on: true, voiceUntil: null }]);
+  assert.deepEqual(b.heard.filter((m) => m.t === 'lock'), [{ t: 'lock', on: true, voiceUntil: null }], 'sibling page hears the lock immediately');
   assert.deepEqual(other.heard.filter((m) => m.t === 'lock'), [], 'other devices stay unlocked');
   // Unlocking page A pushes unlock and policy back to both A and B.
   for (const x of [a, b]) x.heard.length = 0;
   await a.ask({ t: 'lock', on: false });
   await b.ask({ t: 'unpeek', id: randomUUID() });
-  assert.deepEqual(b.heard.filter((m) => m.t === 'lock'), [{ t: 'lock', on: false }]);
+  assert.deepEqual(b.heard.filter((m) => m.t === 'lock'), [{ t: 'lock', on: false, voiceUntil: null }]);
   assert.deepEqual(b.policies(), [POLICY]);
 });
 

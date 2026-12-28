@@ -1,6 +1,6 @@
 // A chat opened for a task names its boss on `new` (server/http.ts, over the real socket): honored only from
 // this computer with a "task:<id>" background, never from the tailnet, the signed-in phone app, for other backgrounds or for a
-// chat started on the locked phone. Everything else typed keeps obeying the master switch.
+// chat started from a locked phone. Everything else typed keeps obeying the master switch.
 // Also who a push-to-talk key is told it is speaking to (/api/voice/viewing and /api/voice/route).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -56,8 +56,8 @@ const own = { exclusive: (_id: string, fn: () => Promise<unknown>) => fn() };
 
 type Via = 'local' | 'tailnet' | 'public';
 /** A socket from this computer, from the owner's tailnet, or from the signed-in phone app through the public hostname. */
-async function page(via: Via) {
-  const url = `ws://127.0.0.1:${port}/ws`;
+async function page(via: Via, locked = false) {
+  const url = `ws://127.0.0.1:${port}/ws${locked ? '?locked=1' : ''}`;
   const ws = via === 'local' ? new WebSocket(url, { origin: `http://127.0.0.1:${port}` })
     : via === 'tailnet' ? new WebSocket(url, { origin: `https://${TAIL}`, headers: { host: TAIL, 'tailscale-user-login': OWNER } })
     : new WebSocket(url, { origin: `https://${PUB}`, headers: { host: PUB, cookie: phoneCookie } });
@@ -73,17 +73,21 @@ async function page(via: Via) {
 async function made(via: Via, master: 'claude' | 'gemini', extra: object) {
   return (await make(via, master, extra)).by;
 }
-async function make(via: Via, master: 'claude' | 'gemini', extra: object, text = 'Work on this task') {
+async function make(via: Via, master: 'claude' | 'gemini', extra: object, text = 'Work on this task', locked = false) {
   meta.set('boss', master);
-  const p = await page(via);
+  const p = await page(via, locked);
   try {
+    if (!locked) assert.equal((await p.ask({ t: 'lock', on: false })).ok, true); // a sign-in stays locked until it says otherwise
     const id = randomUUID();
     const r = await p.ask({ t: 'new', id, uuid: randomUUID(), text, ...extra });
     assert.equal(r.ok, true, r.error);
     assert.ok(started.includes(id), 'the chat started');
-    return { id, by: fs.existsSync(statePath(dir, id)) ? 'gemini' : 'claude' };
+    const by = fs.existsSync(statePath(dir, id)) ? 'gemini' : 'claude';
+    assert.equal(r.boss, by, 'the page is told who runs it');
+    return { id, by };
   } finally { p.ws.close(); }
 }
+const makes = async (...a: Parameters<typeof make>) => (await make(...a)).by;
 const SPOKEN = 'Turn the lights off.\n\n(Sent by voice. The first lines of your reply are read aloud.)';
 
 test('socket: who runs a new chat a chat opened for a task asks for', async (t) => {
@@ -108,11 +112,15 @@ test('socket: who runs a new chat a chat opened for a task asks for', async (t) 
     assert.equal(await made('public', 'claude', { contextId: 'task:42', boss: 'gemini' }), 'claude');
     assert.equal(await made('public', 'gemini', { contextId: 'task:42', boss: 'claude' }), 'gemini');
   });
-  await t.test('a typed locked chat obeys the switch whatever a task asks for', async () => {
+  await t.test('a chat typed on a locked phone obeys the switch whatever a task asks for; a voice name is still heard', async () => {
     for (const via of ['local', 'public'] as const) {
-      assert.equal(await made(via, 'gemini', { contextId: 'task:42', boss: 'claude', mode: 'locked' }), 'gemini', via);
-      assert.equal(await made(via, 'claude', { contextId: 'task:42', boss: 'gemini', mode: 'locked' }), 'claude', via);
+      assert.equal((await make(via, 'gemini', { contextId: 'task:42', boss: 'claude' }, undefined, true)).by, 'gemini', via);
+      assert.equal((await make(via, 'claude', { contextId: 'task:42', boss: 'gemini' }, undefined, true)).by, 'claude', via);
+      assert.equal((await make(via, 'claude', { boss: 'gemini' }, SPOKEN, true)).by, 'gemini', `${via}: "Gemini, ..."`);
     }
+    // Asking for the mode is not being locked: the page of an unlocked computer gets its task, in the default mode.
+    const c = await make('local', 'claude', { contextId: 'task:42', boss: 'gemini', mode: 'locked' });
+    assert.deepEqual([c.by, prefs.get(c.id)?.perm_mode], ['gemini', null]);
   });
   await t.test('a voice chat Gemini runs lands in Chatting with Gemini', async () => {
     for (const [master, extra] of [['gemini', {}], ['claude', { boss: 'gemini' }]] as const) {
@@ -129,6 +137,32 @@ test('socket: who runs a new chat a chat opened for a task asks for', async (t) 
       assert.ok(voiceGroupId('claude'));
       assert.equal(prefs.get(c.id)?.group_id, voiceGroupId('claude'), `${master} switch`);
     }
+  });
+  await t.test('a typed message that opens with a name starts that boss\'s chat, whatever the switch and the request say', async () => {
+    for (const via of ['local', 'tailnet', 'public'] as const) {
+      assert.equal(await makes(via, 'gemini', {}, 'Claude, fix the build'), 'claude', via);
+      assert.equal(await makes(via, 'claude', { boss: 'claude' }, 'hey Gemini, lights off'), 'gemini', via);
+    }
+    assert.equal(await makes('local', 'claude', { boss: 'gemini' }, 'Tell Gemini he is wrong'), 'claude', 'only mentioned: the switch');
+    assert.equal(await makes('local', 'claude', { boss: 'gemini', contextId: 'task:42' }, 'Claude, look at this'), 'gemini', 'a task still picks its own');
+  });
+  await t.test('named by a page that filled in the other boss\'s model: his own default, and no error', async () => {
+    const claude = await make('local', 'gemini', { model: 'gemini-4-carbon', effort: 'low' }, 'Claude, hello');
+    assert.deepEqual([claude.by, prefs.get(claude.id)?.model, prefs.get(claude.id)?.effort], ['claude', null, null]);
+    // A page that knows sends his own, and that is kept.
+    const knows = await make('local', 'gemini', { boss: 'claude', model: 'opus', effort: 'high' }, 'Claude, hello');
+    assert.deepEqual([knows.by, prefs.get(knows.id)?.model, prefs.get(knows.id)?.effort], ['claude', 'opus', 'high']);
+  });
+  await t.test('named in its words alone: a model that is his is kept with its level, the other boss\'s is not', async () => {
+    const got = async (master: 'claude' | 'gemini', extra: object, text: string) => {
+      const c = await make('local', master, extra, text), p = prefs.get(c.id);
+      return [c.by, p?.model, p?.effort, p?.route_pin];
+    };
+    assert.deepEqual(await got('gemini', { model: 'opus', effort: 'high' }, 'Claude, hello'), ['claude', 'opus', 'high', 1]);
+    assert.deepEqual(await got('gemini', { model: 'gemini-4-neon', effort: 'high' }, 'Claude, hello'), ['claude', null, null, 0]);
+    assert.deepEqual(await got('gemini', { model: 'auto', effort: 'high' }, 'Claude, hello'), ['claude', null, null, 0]);
+    assert.deepEqual(await got('claude', { model: 'carbon', effort: 'low' }, 'Gemini, hello'), ['gemini', 'carbon', 'low', 1]);
+    assert.deepEqual(await got('claude', { model: 'opus', effort: 'low' }, 'Gemini, hello'), ['gemini', 'gemini-4-neon', null, 0]);
   });
   await t.test('the two chatting groups are apart', () => {
     assert.ok(voiceGroupId('claude') && voiceGroupId('gemini'));

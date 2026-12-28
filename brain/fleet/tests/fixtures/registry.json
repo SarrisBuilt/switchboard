@@ -1,0 +1,284 @@
+{
+  "version": 1,
+  "updated": "2026-09-25",
+  "comment": "Test fixture for fleet/lib/resolve-policy.mjs: a frozen, generic policy or registry. Edits to the shipped policy never change it.",
+  "platforms": [
+    "ALPHA",
+    "BETA",
+    "GAMMA"
+  ],
+  "agents": [
+    {
+      "name": "alpha-strategist",
+      "platform": "ALPHA",
+      "fleet": "alpha",
+      "stage": "strategist",
+      "label": "Strategist",
+      "area": "general"
+    },
+    {
+      "name": "alpha-correctness",
+      "platform": "ALPHA",
+      "fleet": "alpha",
+      "stage": "specialist",
+      "label": "Correctness",
+      "area": "correctness"
+    },
+    {
+      "name": "alpha-security",
+      "platform": "ALPHA",
+      "fleet": "alpha",
+      "stage": "specialist",
+      "label": "Security",
+      "area": "security"
+    },
+    {
+      "name": "alpha-performance",
+      "platform": "ALPHA",
+      "fleet": "alpha",
+      "stage": "specialist",
+      "label": "Performance",
+      "area": "performance"
+    },
+    {
+      "name": "alpha-reliability",
+      "platform": "ALPHA",
+      "fleet": "alpha",
+      "stage": "specialist",
+      "label": "Reliability",
+      "area": "reliability"
+    },
+    {
+      "name": "alpha-concurrency",
+      "platform": "ALPHA",
+      "fleet": "alpha",
+      "stage": "specialist",
+      "label": "Concurrency",
+      "area": "concurrency"
+    },
+    {
+      "name": "alpha-data-model",
+      "platform": "ALPHA",
+      "fleet": "alpha",
+      "stage": "specialist",
+      "label": "Data model",
+      "area": "data-model"
+    },
+    {
+      "name": "alpha-api-contracts",
+      "platform": "ALPHA",
+      "fleet": "alpha",
+      "stage": "specialist",
+      "label": "Api contracts",
+      "area": "api-contracts"
+    },
+    {
+      "name": "alpha-error-handling",
+      "platform": "ALPHA",
+      "fleet": "alpha",
+      "stage": "specialist",
+      "label": "Error handling",
+      "area": "error-handling"
+    },
+    {
+      "name": "alpha-test-coverage",
+      "platform": "ALPHA",
+      "fleet": "alpha",
+      "stage": "specialist",
+      "label": "Test coverage",
+      "area": "test-coverage"
+    },
+    {
+      "name": "alpha-dependencies",
+      "platform": "ALPHA",
+      "fleet": "alpha",
+      "stage": "specialist",
+      "label": "Dependencies",
+      "area": "dependencies"
+    },
+    {
+      "name": "alpha-observability",
+      "platform": "ALPHA",
+      "fleet": "alpha",
+      "stage": "specialist",
+      "label": "Observability",
+      "area": "observability"
+    },
+    {
+      "name": "alpha-accessibility",
+      "platform": "ALPHA",
+      "fleet": "alpha",
+      "stage": "specialist",
+      "label": "Accessibility",
+      "area": "accessibility"
+    },
+    {
+      "name": "alpha-documentation",
+      "platform": "ALPHA",
+      "fleet": "alpha",
+      "stage": "specialist",
+      "label": "Documentation",
+      "area": "documentation"
+    },
+    {
+      "name": "alpha-verifier",
+      "platform": "ALPHA",
+      "fleet": "alpha",
+      "stage": "verifier",
+      "label": "Verifier",
+      "area": "general"
+    },
+    {
+      "name": "alpha-triage",
+      "platform": "ALPHA",
+      "fleet": "alpha",
+      "stage": "triage",
+      "label": "Triage",
+      "area": "general"
+    },
+    {
+      "name": "alpha-reporter",
+      "platform": "ALPHA",
+      "fleet": "alpha",
+      "stage": "reporter",
+      "label": "Reporter",
+      "area": "general"
+    },
+    {
+      "name": "beta-strategist",
+      "platform": "BETA",
+      "fleet": "beta",
+      "stage": "strategist",
+      "label": "Strategist",
+      "area": "general"
+    },
+    {
+      "name": "beta-architecture",
+      "platform": "BETA",
+      "fleet": "beta",
+      "stage": "specialist",
+      "label": "Architecture",
+      "area": "architecture"
+    },
+    {
+      "name": "beta-risk",
+      "platform": "BETA",
+      "fleet": "beta",
+      "stage": "specialist",
+      "label": "Risk",
+      "area": "risk"
+    },
+    {
+      "name": "beta-evidence",
+      "platform": "BETA",
+      "fleet": "beta",
+      "stage": "specialist",
+      "label": "Evidence",
+      "area": "evidence"
+    },
+    {
+      "name": "beta-prior-art",
+      "platform": "BETA",
+      "fleet": "beta",
+      "stage": "specialist",
+      "label": "Prior art",
+      "area": "prior-art"
+    },
+    {
+      "name": "beta-feasibility",
+      "platform": "BETA",
+      "fleet": "beta",
+      "stage": "specialist",
+      "label": "Feasibility",
+      "area": "feasibility"
+    },
+    {
+      "name": "beta-cost",
+      "platform": "BETA",
+      "fleet": "beta",
+      "stage": "specialist",
+      "label": "Cost",
+      "area": "cost"
+    },
+    {
+      "name": "beta-verifier",
+      "platform": "BETA",
+      "fleet": "beta",
+      "stage": "verifier",
+      "label": "Verifier",
+      "area": "general"
+    },
+    {
+      "name": "beta-reporter",
+      "platform": "BETA",
+      "fleet": "beta",
+      "stage": "reporter",
+      "label": "Reporter",
+      "area": "general"
+    },
+    {
+      "name": "gamma-strategist",
+      "platform": "GAMMA",
+      "fleet": "gamma",
+      "stage": "strategist",
+      "label": "Strategist",
+      "area": "general"
+    },
+    {
+      "name": "gamma-sources",
+      "platform": "GAMMA",
+      "fleet": "gamma",
+      "stage": "specialist",
+      "label": "Sources",
+      "area": "sources"
+    },
+    {
+      "name": "gamma-timeline",
+      "platform": "GAMMA",
+      "fleet": "gamma",
+      "stage": "specialist",
+      "label": "Timeline",
+      "area": "timeline"
+    },
+    {
+      "name": "gamma-benchmarks",
+      "platform": "GAMMA",
+      "fleet": "gamma",
+      "stage": "specialist",
+      "label": "Benchmarks",
+      "area": "benchmarks"
+    },
+    {
+      "name": "gamma-assumptions",
+      "platform": "GAMMA",
+      "fleet": "gamma",
+      "stage": "specialist",
+      "label": "Assumptions",
+      "area": "assumptions"
+    },
+    {
+      "name": "gamma-comparison",
+      "platform": "GAMMA",
+      "fleet": "gamma",
+      "stage": "specialist",
+      "label": "Comparison",
+      "area": "comparison"
+    },
+    {
+      "name": "gamma-verifier",
+      "platform": "GAMMA",
+      "fleet": "gamma",
+      "stage": "verifier",
+      "label": "Verifier",
+      "area": "general"
+    },
+    {
+      "name": "gamma-reporter",
+      "platform": "GAMMA",
+      "fleet": "gamma",
+      "stage": "reporter",
+      "label": "Reporter",
+      "area": "general"
+    }
+  ]
+}

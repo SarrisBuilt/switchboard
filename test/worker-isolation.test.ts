@@ -521,7 +521,7 @@ test('a worker that would open too wide in a terminal keeps running here, with n
 });
 
 // ---------- the boss's call ----------
-test('start_worker launches an isolated worker, and a locked phone chat gets none', async (t) => {
+test('start_worker launches an isolated worker; a chat answering the locked phone, or not known not to, gets none', async (t) => {
   const sends: { id: string; text: string; opts: any }[] = [];
   const catalog = Object.assign(new EventEmitter(), { list: () => [], view: () => null, transcriptPath: () => null, touch() {}, addDir() {}, conv: async () => null, viewing: () => false });
   const engine = Object.assign(new EventEmitter(), { rate: null, runtimes: new Map(), lastSlash: [], noteUser() {}, isSettled: () => true,
@@ -531,16 +531,23 @@ test('start_worker launches an isolated worker, and a locked phone chat gets non
   await new Promise<void>((done) => (server.listening ? done() : server.once('listening', () => done())));
   t.after(() => server.shutdown(200));
   const origin = `http://127.0.0.1:${port}`;
-  const start = async (over: object) => {
-    const sid = chat(over); atomicJson(statePath(dir, sid), { provider: 'gemini' });
+  const start = async (over: object, locked: boolean | null = false) => {
+    const sid = chat(over); (engine.runtimes as Map<string, any>).set(sid, { locked, pending: new Map(), bgTasks: [], inFlight: 0, turn: false }); atomicJson(statePath(dir, sid), { provider: 'gemini' });
     const r = await fetch(`${origin}/api/crew`, { method: 'POST', headers: { origin, 'content-type': 'application/json', connection: 'close' },
       body: JSON.stringify({ sid, token: crew.crewToken(sid), tool: 'start_worker', args: { who: 'claude', task: 'Fix the parser.' } }) });
     return { sid, body: await r.json() as any };
   };
   const count = () => prefs.all().length;
-  const refused = await start({ perm_mode: LOCKED });
-  assert.match(refused.body.error, /A locked phone chat cannot start workers\./);
-  assert.deepEqual([sends.length, prefs.all().filter((p) => p.worker_of === refused.sid).length], [0, 0]);
+  for (const [locked, why] of [[true, /answering the locked phone cannot start workers/], [null, /does not say whether it runs with the locked phone's limits/]] as const) {
+    const refused = await start({}, locked);
+    assert.match(refused.body.error, why);
+    assert.deepEqual([sends.length, prefs.all().filter((p) => p.worker_of === refused.sid).length], [0, 0]);
+  }
+  // Stored as locked from before locking was the phone's: it means nothing now, for the chat or its worker.
+  const legacy = await start({ perm_mode: LOCKED });
+  assert.equal(legacy.body.ok, true, JSON.stringify(legacy.body));
+  assert.deepEqual([prefs.get(sends[0].id)?.perm_mode, sends[0].opts.launch.mode], [null, null]);
+  sends.length = 0;
 
   const before = count(), made = await start({ perm_mode: 'acceptEdits' });
   assert.equal(made.body.ok, true, JSON.stringify(made.body));

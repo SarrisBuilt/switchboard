@@ -47,7 +47,7 @@ export const config = {
   defaultCwd: env.SB_CWD || home,
   // Extra launch flags for every session (the test instance passes a cheap model).
   claudeArgs: list(env.SB_CLAUDE_ARGS),
-  // The only tools a chat started on the locked phone gets (launch.ts LOCKED): a Claude --mcp-config file.
+  // The only tools a chat has while it answers the locked phone (launch.ts LOCKED): a Claude --mcp-config file.
   lockedMcp: env.SB_LOCKED_MCP || path.join(home, '.config/switchboard/locked-mcp.json'),
   // A text file of routines a locked chat may run with those tools; given to it as text. Empty = none.
   lockedRoutines: env.SB_LOCKED_ROUTINES || '',

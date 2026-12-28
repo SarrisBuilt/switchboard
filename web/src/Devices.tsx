@@ -1,8 +1,9 @@
 // Phone access: pair a device (only from the computer), see paired devices, remove one.
 import { useEffect, useState } from 'react';
-import { useStore, loadDevices, pairDevice, removeDevice, signOutHere, setAlerts, testAlert, toast, type Device } from './store';
+import { useStore, loadDevices, pairDevice, removeDevice, signOutHere, setAlerts, testAlert, toast, loadVoicePasscode, saveVoicePasscode, clearVoicePasscode, type Device, type VoicePasscode } from './store';
 import { Modal, ConfirmModal, ago } from './ui';
 import { useVoice, setVoice, preview } from './voice';
+import { nameOf } from './called';
 
 export function DevicesPanel({ onClose }: { onClose: () => void }) {
   const via = useStore((s) => s.via);
@@ -33,7 +34,7 @@ export function DevicesPanel({ onClose }: { onClose: () => void }) {
             </div>
           </div>
           {alerts !== null && (
-            <button onClick={() => setAlerts(alerts !== 'on')} aria-pressed={alerts === 'on'} className={`shrink-0 rounded-md px-3 py-1 text-xs font-bold ${alerts === 'on' ? 'bg-accent text-white dark:text-black' : 'border border-line hover:bg-sunk'}`}>
+            <button onClick={() => setAlerts(alerts !== 'on')} aria-pressed={alerts === 'on'} className={`shrink-0 rounded-md px-3 py-1 text-xs font-bold ${alerts === 'on' ? 'go' : 'border border-line hover:bg-sunk'}`}>
               {alerts === 'on' ? 'On' : 'Off'}
             </button>
           )}
@@ -41,6 +42,7 @@ export function DevicesPanel({ onClose }: { onClose: () => void }) {
         {alerts === 'on' && <button onClick={testAlert} className="mt-2 text-xs text-accent-ink underline">Send a test alert</button>}
       </div>
       <VoicePick />
+      <PasscodePick />
       {!data ? <div className="text-faint">Loading…</div> : !data.publicOrigin ? (
         <div className="text-xs text-mute">Access from other devices is off on this instance.</div>
       ) : (
@@ -61,7 +63,7 @@ export function DevicesPanel({ onClose }: { onClose: () => void }) {
                 </button>
               </div>
             ) : (
-              <button onClick={async () => setPair(await pairDevice())} className="mb-4 w-full rounded-lg bg-accent px-3 py-2 font-bold text-white dark:text-black">
+              <button onClick={async () => setPair(await pairDevice())} className="mb-4 w-full go rounded-lg px-3 py-2 font-bold">
                 Add a device
               </button>
             )
@@ -121,6 +123,44 @@ function VoicePick() {
         </select>
         <button onClick={preview} disabled={phase === 'speaking' || phase === 'recording'} className="shrink-0 rounded-md border border-line px-3 py-1 text-xs hover:bg-sunk disabled:opacity-40">Play a sample</button>
       </div>
+    </div>
+  );
+}
+
+const FIELD = 'rounded-md border border-line bg-bg px-1.5 py-1 text-xs max-md:py-2';
+const SMALL = 'shrink-0 rounded-md border border-line px-3 py-1 text-xs hover:bg-sunk disabled:opacity-40 max-md:py-2';
+/** The passcode they can say to a locked phone. Set here or by scripts/voice-passcode.mjs; it is never shown again. */
+function PasscodePick() {
+  const byVoice = useStore((s) => s.voiceUntil !== null);
+  const configured = useStore((s) => s.voicePasscodeConfigured); // another page may change it
+  const [now, setNow] = useState<VoicePasscode | null>(null);
+  const [phrase, setPhrase] = useState('');
+  const [ttl, setTtl] = useState('10');
+  const [busy, setBusy] = useState(false);
+  const show = (p: VoicePasscode | null) => { if (p) { setNow(p); if (p.configured) setTtl(String(p.ttlMin)); } };
+  useEffect(() => { void loadVoicePasscode().then(show); }, [configured]);
+  const change = async (p: Promise<VoicePasscode | null>) => {
+    setBusy(true);
+    const j = await p;
+    setBusy(false);
+    if (j) { setPhrase(''); show(j); }
+  };
+  const min = Number(ttl), ok = phrase.trim().length > 0 && Number.isInteger(min) && min >= 1 && min <= 60;
+  return (
+    <div className="mb-4 rounded-lg border border-line bg-bg p-3">
+      <div className="flex items-center gap-2">
+        <div className="flex-1 font-bold">Voice passcode</div>
+        <div className="text-xs text-mute">{!now ? '' : now.configured ? `Configured · ${now.ttlMin} min` : 'Not set'}</div>
+      </div>
+      <div className="mb-2 text-xs text-mute">Say “unlock” and this to your locked phone, and {nameOf('claude')} and {nameOf('gemini')} work as if it were unlocked for that many minutes. Letters and numbers, 4 to 80.</div>
+      {byVoice ? <div className="text-xs text-mute">Unlock the phone itself to change this.</div> : (
+        <form className="flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); if (ok && !busy) void change(saveVoicePasscode(phrase, min)); }}>
+          <input type="password" autoComplete="off" value={phrase} maxLength={200} onChange={(e) => setPhrase(e.target.value)} placeholder={now?.configured ? 'New passcode' : 'Passcode'} aria-label="Voice passcode" className={`min-w-0 flex-1 ${FIELD}`} />
+          <input type="number" min={1} max={60} step={1} value={ttl} onChange={(e) => setTtl(e.target.value)} aria-label="Minutes unlocked" title="Minutes unlocked" className={`w-14 ${FIELD}`} />
+          <button type="submit" disabled={!ok || busy} className={SMALL}>Save</button>
+          {now?.configured && <button type="button" disabled={busy} onClick={() => void change(clearVoicePasscode())} className={SMALL}>Clear</button>}
+        </form>
+      )}
     </div>
   );
 }

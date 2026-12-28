@@ -1,7 +1,7 @@
 // Claude asking the owner something mid-turn: multiple-choice questions, plan approval,
 // switching into plan mode. The turn waits until one of these is answered.
 import { useState } from 'react';
-import { answer, type Interaction } from './store';
+import { answer, useStore, type Interaction } from './store';
 import { Markdown } from './ui';
 
 export function InteractionCard({ id, it }: { id: string; it: Interaction }) {
@@ -13,12 +13,17 @@ export function InteractionCard({ id, it }: { id: string; it: Interaction }) {
   return <YesNo id={id} it={it} title={`${it.tool.startsWith('Codex') ? it.tool : `Claude wants to use ${it.tool}`}.`} yes="Allow" no="Deny" showInput />;
 }
 
-const Shell = ({ title, children }: { title: string; children: React.ReactNode }) => (
-  <div className="rounded-xl border-2 border-warn/60 bg-panel p-3 shadow-sm">
-    <div className="mb-2 text-[11px] font-bold tracking-wide text-warn-ink uppercase">{title}</div>
-    {children}
-  </div>
-);
+/** The question's card. On a locked phone it can be read, and everything in it that answers is off. */
+const Shell = ({ title, children }: { title: string; children: React.ReactNode }) => {
+  const locked = useStore((s) => s.phoneLocked);
+  return (
+    <div className="rounded-2xl border border-warn/50 bg-panel p-3 shadow-[var(--hi)]">
+      <div className="mb-2 text-[11px] font-bold tracking-wide text-warn-ink uppercase">{title}</div>
+      <fieldset disabled={locked} className="min-w-0">{children}</fieldset>
+      {locked && <p className="mt-2 text-xs text-mute">Unlock your phone to answer.</p>}
+    </div>
+  );
+};
 
 type Q = { question: string; header?: string; multiSelect?: boolean; options?: { label: string; description?: string }[] };
 
@@ -71,7 +76,7 @@ function AskCard({ id, it }: { id: string; it: Interaction }) {
           </div>
         ))}
         <div className="flex gap-2">
-          <button disabled={!ready || busy} onClick={send} className="rounded-lg bg-accent px-3 py-1.5 font-bold text-white disabled:opacity-40 dark:text-black">
+          <button disabled={!ready || busy} onClick={send} className="go rounded-lg px-3 py-1.5 font-bold disabled:opacity-40">
             {busy ? 'Sending…' : 'Answer'}
           </button>
           <button
@@ -105,7 +110,7 @@ function PlanCard({ id, it }: { id: string; it: Interaction }) {
         <button
           disabled={busy}
           onClick={async () => { setBusy(true); await answer(id, it.requestId, { behavior: 'allow', updatedInput: it.input }); setBusy(false); }}
-          className="rounded-lg bg-accent px-3 py-1.5 font-bold text-white disabled:opacity-40 dark:text-black"
+          className="go rounded-lg px-3 py-1.5 font-bold disabled:opacity-40"
         >
           Approve and go
         </button>
@@ -133,7 +138,7 @@ function YesNo({ id, it, title, yes, no, showInput }: { id: string; it: Interact
       <div className="mb-2">{title}</div>
       {showInput && <pre className="mb-2 max-h-48 overflow-auto rounded bg-sunk p-2 text-xs whitespace-pre-wrap">{JSON.stringify(it.input, null, 2)}</pre>}
       <div className="flex gap-2">
-        <button disabled={busy} onClick={() => go(true)} className="rounded-lg bg-accent px-3 py-1.5 font-bold text-white disabled:opacity-40 dark:text-black">{yes}</button>
+        <button disabled={busy} onClick={() => go(true)} className="go rounded-lg px-3 py-1.5 font-bold disabled:opacity-40">{yes}</button>
         <button disabled={busy} onClick={() => go(false)} className="rounded-lg border border-line px-3 py-1.5 hover:bg-sunk">{no}</button>
       </div>
     </Shell>

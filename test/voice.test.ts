@@ -190,7 +190,25 @@ test('a task opened from this computer may name its boss; nothing else typed may
   assert.equal(bossFor('gemini', 'default', false, 'claude', false), 'gemini', 'typed, allow false');
 });
 
-test('one breath that calls both gives each its own part, and talk that only mentions them stays whole', () => {
+test('who runs a new chat, first come first: spoken, a task, a name typed first, the switch', () => {
+  const both = ['claude', 'gemini'] as const;
+  for (const master of both) for (const named of both) {
+    const other = named === 'claude' ? 'gemini' : 'claude';
+    for (const mode of ['default', 'locked']) {
+      assert.equal(bossFor(master, mode, false, undefined, false, named), named, `typed, ${mode}: the name decides`);
+      assert.equal(bossFor(master, mode, false, other, false, named), named, `typed, ${mode}: over what the request asks for`);
+      assert.equal(bossFor(master, mode, false, other, false, null), master, `typed, ${mode}, no name: the request alone changes nothing`);
+      assert.equal(bossFor(master, mode, true, other, false, named), other, `spoken, ${mode}: the page has worked out who`);
+      assert.equal(bossFor(master, mode, true, undefined, false, named), master, `spoken, ${mode}: nobody asked for`);
+      assert.equal(bossFor(master, mode, true, 'codex', false, named), master, `spoken, ${mode}: no such boss`);
+    }
+    assert.equal(bossFor(master, 'default', false, other, true, named), other, 'the task\'s own say');
+    assert.equal(bossFor(master, 'default', false, undefined, true, named), master, 'the task asked for nobody');
+    assert.equal(bossFor(master, 'locked', false, other, true, named), named, 'no task on a locked phone: typed like any other');
+  }
+});
+
+test('one breath that calls both gives each his own part, and talk that only mentions them stays whole', () => {
   const split = (t: string) => parts(t).map((p) => `${p.boss}: ${p.text}`);
   assert.deepEqual(split('claude fix the build and gemini you check the calendar'), ['claude: Claude, fix the build', 'gemini: Gemini, you check the calendar']);
   assert.deepEqual(split('Claude, fix the build, and Gemini, you check the calendar.'), ['claude: Claude, fix the build', 'gemini: Gemini, you check the calendar.']);
