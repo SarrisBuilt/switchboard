@@ -1,0 +1,234 @@
+@import "tailwindcss";
+@import "@fontsource/jetbrains-mono/400.css";
+@import "@fontsource/jetbrains-mono/500.css";
+@import "@fontsource/jetbrains-mono/700.css";
+
+/* One look for both bosses: neutral surfaces, one accent. Only the accent says who you are on: orange is Claude,
+   blue is Gemini. App.tsx sets data-boss from the open chat, else the master switch.
+   The greys used for text (mute, faint) are 4.5:1 or better on every surface below. */
+:root {
+  --bg: #ffffff;
+  --panel: #f7f7f8;
+  --sunk: #eeeef1;
+  --ink: #18181b;
+  --mute: #4b4b54;
+  --faint: #63636d;
+  --line: #e5e5ea;
+  --claude: #d9480f;
+  --gemini: #2563eb;
+  --on: #ffffff;
+  --warn: #ca8a04;
+  --warn-ink: #854d0e;
+  --warn-soft: #fef9c3;
+  --danger: #dc2626;
+  --danger-ink: #b91c1c;
+  --danger-soft: #fee2e2;
+  --info: #7c3aed;
+  --shadow: 0 1px 2px rgb(16 16 20 / .05), 0 4px 16px rgb(16 16 20 / .07);
+  color-scheme: light;
+}
+:root, [data-boss="claude"] {
+  --accent: var(--claude);
+  --accent-ink: #b23c0c;
+  --accent-soft: #ffe8d9;
+  --user: #fff1e8;
+}
+[data-boss="gemini"] {
+  --accent: var(--gemini);
+  --accent-ink: #1d4ed8;
+  --accent-soft: #dbe8fe;
+  --user: #ecf3ff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #101012;
+    --panel: #17171a;
+    --sunk: #222227;
+    --ink: #ececef;
+    --mute: #b4b4bd;
+    --faint: #94949e;
+    --line: #2b2b32;
+    --claude: #ff8a3d;
+    --gemini: #6ea8fe;
+    --on: #101012;
+    --warn: #eab308;
+    --warn-ink: #facc15;
+    --warn-soft: #312909;
+    --danger: #f87171;
+    --danger-ink: #fca5a5;
+    --danger-soft: #3a1717;
+    --info: #a78bfa;
+    --shadow: 0 1px 2px rgb(0 0 0 / .4), 0 6px 20px rgb(0 0 0 / .35);
+    color-scheme: dark;
+  }
+  :root, [data-boss="claude"] {
+    --accent-ink: #ffab73;
+    --accent-soft: #3b2214;
+    --user: #2b1d14;
+  }
+  [data-boss="gemini"] {
+    --accent-ink: #a9ccff;
+    --accent-soft: #182a4a;
+    --user: #172238;
+  }
+}
+
+@theme inline {
+  --font-sans: "Inter Variable", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-weight-bold: 600;
+  --radius-md: .5rem;
+  --radius-lg: .75rem;
+  --radius-xl: 1rem;
+  --color-bg: var(--bg);
+  --color-panel: var(--panel);
+  --color-sunk: var(--sunk);
+  --color-ink: var(--ink);
+  --color-mute: var(--mute);
+  --color-faint: var(--faint);
+  --color-line: var(--line);
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-accent-soft: var(--accent-soft);
+  --color-warn: var(--warn);
+  --color-warn-ink: var(--warn-ink);
+  --color-warn-soft: var(--warn-soft);
+  --color-danger: var(--danger);
+  --color-danger-ink: var(--danger-ink);
+  --color-danger-soft: var(--danger-soft);
+  --color-info: var(--info);
+  --color-user: var(--user);
+}
+
+html, body, #root { height: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  overscroll-behavior: none;
+}
+@media (max-width: 767px) { body { font-size: 15px; } }
+/* A line of the agent's colour across the top of the screen. */
+#root::before { content: ""; position: fixed; z-index: 40; top: env(safe-area-inset-top, 0px); left: 0; right: 0; height: 3px; background: var(--accent); pointer-events: none; }
+
+/* The master switch and New take the colour of whoever runs new chats, which the open chat may not be. */
+.boss [data-who="claude"][aria-checked="true"], .new[data-who="claude"] { background: var(--claude); color: var(--on); }
+.boss [data-who="gemini"][aria-checked="true"], .new[data-who="gemini"] { background: var(--gemini); color: var(--on); }
+.composer { border-radius: 1.25rem; box-shadow: var(--shadow); }
+.composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent); }
+@media (forced-colors: active) { #root::before { display: none; } }
+
+::selection { background: var(--accent-soft); }
+* { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+button { cursor: pointer; }
+button:disabled { cursor: default; }
+/* In the base layer, so a field that shows focus with its own border can switch this off (outline-none). */
+@layer base { :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; } }
+/* Forced colours repaint borders, so there the outline is the only focus mark: every field keeps it. */
+@media (forced-colors: active) { :focus-visible { outline: 2px solid Highlight; outline-offset: 1px; } }
+
+@keyframes sb-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+.pulse { animation: sb-pulse 1.2s ease-in-out infinite; }
+@keyframes sb-caret { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
+.caret::after { content: "▍"; color: var(--accent); animation: sb-caret 1s step-end infinite; margin-left: 1px; }
+/* The flask mark: while something is working its bubbles rise from the neck, each to its place. */
+@keyframes sb-bubble { 0% { transform: translate(var(--dx), var(--dy)) scale(.3); opacity: 0; } 30%, 70% { opacity: 1; } 100% { transform: translateY(-4px); opacity: 0; } }
+.flask.live circle { transform-box: fill-box; transform-origin: center; animation: sb-bubble 2.8s ease-in infinite; }
+.flask.live circle:nth-of-type(2) { animation-delay: .9s; }
+.flask.live circle:nth-of-type(3) { animation-delay: 1.8s; }
+@media (prefers-reduced-motion: reduce) { .pulse, .caret::after, .flask.live circle { animation: none; } }
+
+/* A group's letter in the group's own colour: one hue (--h), strong for the letter and faint
+   behind it, so it reads on both themes. */
+.gtag {
+  --l: .43; --a: .2;
+  display: inline-grid; place-items: center; flex: none; width: 16px; height: 16px; border-radius: 4px;
+  font-size: 10px; font-weight: 700; line-height: 1; letter-spacing: 0;
+  color: oklch(var(--l) .15 var(--h)); background: oklch(.7 .15 var(--h) / var(--a));
+}
+@media (prefers-color-scheme: dark) { .gtag { --l: .85; --a: .28; } }
+@media (forced-colors: active) { .gtag { border: 1px solid CanvasText; } }
+
+/* An empty part of the page: a soft light of the accent colour behind the words. */
+.bench { background-image: radial-gradient(38rem 22rem at 50% 42%, color-mix(in oklab, var(--accent) 9%, transparent), transparent 70%); }
+/* A faint light of the accent colour behind the name at the top of the list. */
+.glow { background-image: radial-gradient(20rem 8rem at 0 0, color-mix(in oklab, var(--accent) 13%, transparent), transparent 72%); background-repeat: no-repeat; }
+
+/* The Fleet screen's strip: lanes over one time axis. Where a mark sits (left, width, row) comes
+   inline; the rest is here. Behind the lanes: nights, midnights, the hours ahead. In front: now. */
+.tape { --lab: 11rem; position: relative; isolation: isolate; min-width: calc(var(--lab) + var(--w)); }
+.tape .lane { display: grid; grid-template-columns: var(--lab) minmax(0, 1fr); border-top: 1px solid var(--line); }
+.tape .lane.axis { border-top: 0; }
+.tape .lab {
+  position: sticky; left: 0; z-index: 3; display: flex; flex-direction: column; justify-content: center; min-width: 0;
+  padding: 4px 10px; border-right: 1px solid var(--line); background: var(--panel); text-align: left; font-weight: 700; line-height: 1.25;
+}
+.tape .lab small { overflow: hidden; font-size: 11px; font-weight: 400; color: var(--faint); text-overflow: ellipsis; white-space: nowrap; }
+.tape button.lab:hover, .tape .lab[aria-pressed="true"] { background: var(--sunk); }
+.tape .trk { position: relative; z-index: 1; height: calc(16px + var(--rows, 1) * 18px); }
+.tape .axis .trk { height: 36px; }
+.tape .m { position: absolute; top: calc(11px + var(--row, 0) * 18px); height: 12px; min-width: 3px; border-radius: 3px; background: var(--mute); }
+/* A failed run is taller as well as red, and it and a waiting result are never thinner than this. */
+.tape .m.failed { top: calc(8px + var(--row, 0) * 18px); z-index: 1; height: 18px; min-width: 5px; background: var(--danger); }
+.tape .m.waiting { z-index: 1; min-width: 5px; background: var(--warn); }
+.tape .m.running { background: var(--accent); }
+.tape .m.skipped { min-width: 5px; border: 1.5px solid var(--mute); background: none; }
+.tape .m.next { width: 5px; border: 1px dashed var(--mute); background: none; }
+.tape .m.on { z-index: 2; outline: 2px solid var(--accent); outline-offset: 2px; }
+.tape .col { position: absolute; bottom: 5px; border-radius: 2px 2px 0 0; background: color-mix(in oklab, var(--mute) 75%, transparent); }
+.tape .col.running { background: var(--accent); }
+.tape .bg, .tape .fg { position: absolute; inset: 0 0 0 var(--lab); pointer-events: none; }
+.tape .bg { z-index: 0; }
+.tape .fg { z-index: 2; }
+.tape .bg i, .tape .fg i { position: absolute; top: 0; bottom: 0; }
+.tape .night { background: color-mix(in oklab, var(--sunk) 70%, transparent); }
+.tape .mid { border-left: 1px solid var(--line); }
+.tape .ahead { background-image: repeating-linear-gradient(135deg, transparent 0 6px, color-mix(in oklab, var(--faint) 14%, transparent) 6px 7px); }
+.tape .nowl { border-left: 1.5px solid var(--accent); }
+@media (max-width: 767px) {
+  .tape { --lab: 6.5rem; }
+  .tape .lab { padding: 4px 6px; font-size: 12px; }
+  .tape .lab small { display: none; }
+}
+@media (forced-colors: active) { .tape .m, .tape .col { border: 1px solid CanvasText; } }
+
+/* Rendered markdown from Claude. */
+.md { overflow-wrap: anywhere; }
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md p, .md ul, .md ol, .md pre, .md table, .md blockquote { margin: 0 0 .7em; }
+.md h1, .md h2, .md h3, .md h4 { font-weight: 700; margin: 1em 0 .45em; line-height: 1.3; }
+.md h1 { font-size: 1.25em; } .md h2 { font-size: 1.12em; } .md h3, .md h4 { font-size: 1em; }
+.md ul, .md ol { padding-left: 1.4em; }
+.md ul { list-style: disc; } .md ol { list-style: decimal; }
+.md li { margin: .15em 0; }
+.md li > p { margin: 0; }
+.md a { color: var(--accent-ink); text-decoration: underline; text-underline-offset: 2px; }
+.md code { background: var(--sunk); border: 1px solid var(--line); border-radius: 4px; padding: 0 .3em; font-size: .92em; }
+.md pre { background: var(--sunk); border: 1px solid var(--line); border-radius: 8px; padding: .7em .85em; overflow-x: auto; }
+.md pre code { background: none; border: 0; padding: 0; font-size: .92em; }
+.md blockquote { border-left: 3px solid var(--line); padding-left: .8em; color: var(--mute); }
+.md table { border-collapse: collapse; display: block; overflow-x: auto; max-width: 100%; }
+.md th, .md td { border: 1px solid var(--line); padding: .3em .6em; text-align: left; vertical-align: top; }
+.md th { background: var(--sunk); font-weight: 700; }
+.md hr { border: 0; border-top: 1px solid var(--line); margin: 1em 0; }
+.md strong { font-weight: 700; }
+
+/* A search hit: its message is outlined and the searched words are marked. */
+.hit > :last-child { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 8px; }
+::highlight(hit) { background: var(--warn-soft); color: var(--ink); }
+mark { background: var(--warn-soft); color: var(--ink); border-radius: 2px; }
+
+/* While a panel is open the page behind it cannot be reached, so messages show inside the panel instead. */
+body:has(dialog[open]) .toasts:not(dialog .toasts) { display: none; }
+
+.safe-b { padding-bottom: max(env(safe-area-inset-bottom), 0px); }
+.safe-t { padding-top: max(env(safe-area-inset-top), 0px); }
+
+@keyframes sb-spark { to { transform: rotate(360deg); } }
+.spark.live { animation: sb-spark 3.2s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .spark.live { animation: none; } }

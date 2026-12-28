@@ -1,0 +1,6 @@
+node_modules/
+web/dist/
+*.log
+web/public/auth/webauthn.js
+ops/
+.scratch/

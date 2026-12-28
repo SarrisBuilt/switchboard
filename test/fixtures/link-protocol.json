@@ -1,0 +1,70 @@
+{
+  "about": "What Switchboard and a phone app say to each other over the background link (the phone link). Read by test/inbox.test.ts and test/inbox-link-e2e.test.ts; a phone app can check itself against it too. Asks: the args the server sends; 'why' is how the phone refuses a bad one. Answers: the data the phone sends back.",
+  "capsHeader": "X-Switchboard-Link-Caps",
+  "capsValue": "alarm,agenda,volume,messages,contacts,reply,sms,here",
+  "phone": "a1b2c3d4e5",
+  "asks": {
+    "here": { "valid": [{}], "invalid": [] },
+    "messages": { "valid": [{}], "invalid": [] },
+    "contacts": {
+      "valid": [{ "name": "Mom" }, { "name": "Café O'Clock" }],
+      "invalid": [
+        { "name": "", "why": "No name to look up." },
+        { "name": "   ", "why": "No name to look up." }
+      ]
+    },
+    "reply": {
+      "valid": [
+        { "phone": "a1b2c3d4e5", "item": "m1", "text": "On my way" },
+        { "phone": "a1b2c3d4e5", "item": "m1", "text": "Two lines\nand \"quotes\"" }
+      ],
+      "invalid": [
+        { "phone": "ffffffffff", "item": "m1", "text": "hi", "why": "That message is from an earlier app session. Read the messages again." },
+        { "phone": "", "item": "m1", "text": "hi", "why": "No message to reply to." },
+        { "phone": "a1b2c3d4e5", "item": "", "text": "hi", "why": "No message to reply to." },
+        { "phone": "a1b2c3d4e5", "item": "m1", "text": " \n ", "why": "No message text." }
+      ]
+    },
+    "sms": {
+      "valid": [
+        { "number": "+15551234567", "text": "On my way" },
+        { "number": "+12345678", "text": "x" }
+      ],
+      "invalid": [
+        { "number": "5551234567", "text": "hi", "why": "That is not a phone number." },
+        { "number": "+1555123", "text": "hi", "why": "That is not a phone number." },
+        { "number": "+1234567890123456", "text": "hi", "why": "That is not a phone number." },
+        { "number": "+1555-123-4567", "text": "hi", "why": "That is not a phone number." },
+        { "number": "", "text": "hi", "why": "That is not a phone number." },
+        { "number": "+15551234567", "text": "", "why": "No message text." },
+        { "number": "+15551234567", "text": "   ", "why": "No message text." }
+      ]
+    }
+  },
+  "answers": {
+    "messages": {
+      "valid": {
+        "phone": "a1b2c3d4e5",
+        "listening": true,
+        "items": [
+          { "id": "m1", "app": "WhatsApp", "who": "Sample Contact", "text": "Where are you?", "at": 1766500000000, "canReply": true, "cleared": false },
+          { "id": "m2", "app": "Messages", "who": "72975", "text": "Your code is 1234", "at": 1766500001000, "canReply": false, "cleared": true }
+        ]
+      },
+      "invalid": [
+        null,
+        "a list",
+        [],
+        {},
+        { "phone": "a1b2c3d4e5" },
+        { "phone": "a1b2c3d4e5", "items": "m1" },
+        { "phone": "../x", "items": [] },
+        { "items": [] }
+      ]
+    },
+    "contacts": [
+      { "name": "Mom", "number": "+15551234567", "type": "Mobile" },
+      { "name": "Mom Work", "number": "+15557654321", "type": "Work" }
+    ]
+  }
+}
