@@ -25,12 +25,58 @@ http://localhost:3040/ (loopback only until you set a public or tailnet address)
 
 ## Set up
 
-Needs Linux with a systemd user session, Node 24 or later, and the `claude` command installed and
-signed in. Optional: `agy` (Google's tool, for Gemini-run chats), `codex` signed in with a ChatGPT
-plan (quota fallback and council), `bwrap` (council) and `flock`.
+Runs on **macOS**, **Linux** (with or without systemd) and **Windows through WSL2**, with Node 24 or later.
+
+    npm ci
+    npm run setup
+    npm start
+
+`npm run setup` looks for the command line tools, offers to install the missing ones with their
+makers' own commands and to sign you in, offers to put the bundled brain (`brain/`) to use, writes `.env`
+and builds the page. It asks before every install, sign-in and build, and running it again keeps what is there.
+Your own `~/.claude/CLAUDE.md` is never overwritten: the new rules are written beside it.
+`npm run setup -- --check` only reports what is on this computer; `npm run setup -- --dry-run` shows
+what setup would do. Neither changes anything.
+
+By hand instead: install and sign in to `claude`; optionally `agy` (Google's tool, for Gemini-run
+chats) and `codex` signed in with a ChatGPT plan (reviews, quota fallback and council); then
 
     npm ci && npm run build
-    node server/main.ts                 # or a systemd user service with this as ExecStart
+    npm start                           # the same as: node server/main.ts
+
+**Settings** come from the environment, or from a `.env` file at the top of this folder: `KEY=VALUE`
+lines, `#` comments, quotes where a value needs them. What the environment already has wins.
+`SB_NO_DOTENV=1` leaves the file unread (`npm test` sets it, so your settings never reach a test).
+
+**Codex is optional.** In a Gemini-run chat it reviews code and checks facts. When it is not installed, or
+its `codex` tool server is not in the chat, the rule sheet sends that work to a fresh, isolated Claude Opus
+pass instead: a new session that is told to read only and has none of the coder's chat. Gemini still decides.
+It runs through `SB_CLAUDE_BRIDGE` when that is set, else as a new worker, and then only when workers run on
+Opus (`SB_WORKER_MODEL`, or the policy's `executor` stage). When neither can run on Opus, Gemini says the
+fallback is unavailable; it never reviews on another model instead.
+
+What differs by system, all in `server/platform.ts`:
+
+| | Linux with a systemd user session | Linux without one, WSL2 | macOS |
+|---|---|---|---|
+| A session's process | a transient user unit | a detached process | a detached process |
+| Sockets (`SB_RUN`) | `$XDG_RUNTIME_DIR/switchboard` | the same if there is one, else `/tmp/sb-<uid>` | `sb-<uid>` in the temporary folder, or `/tmp/sb-<uid>` where that path is too long |
+| Recognising a process | `/proc` | `/proc` | `ps` |
+| Open in terminal (`SB_TERMINAL`) | the first installed of `konsole`, `gnome-terminal`, `kitty`, `alacritty`, `xterm` | the same | `Terminal` (`iTerm` works too) |
+| The council's box | `bwrap` | `bwrap` | `sandbox-exec` |
+
+`SB_LAUNCHER=systemd` or `detached` overrides the first row. The run folder must be yours alone (mode
+700, not a link), with no folder above it that other users can write to unless it is sticky, as `/tmp` is, and
+short: a socket's path has 100 bytes. Without its box the council's Astra and Neon seats do not run.
+
+macOS is supported through those paths and they are covered by tests that run on Linux, but it has
+not been tried on a real Mac yet. Check there first: a session, Open in terminal, and the council.
+
+To keep it running in the background, `npm run setup` prints a ready service file at its end: a
+`launchd` agent on macOS, a `systemd --user` unit on Linux. Its core is `ExecStart=<node>
+<this folder>/server/main.ts`. A service manager must not stop what it started along with it: sessions
+under the detached launcher need `KillMode=process` in a systemd unit, `AbandonProcessGroup` in a
+`launchd` one.
 
 The two bosses:
 
@@ -91,7 +137,8 @@ It is lean and domain-neutral: standing rules, a dual-boss overlay, engineering 
 constitution, and the resolver that reads the model policy. It holds no client data and no domain playbooks;
 yours stay in a private place of your own. Nothing in it is used until you do the steps below: without them
 Switchboard still starts, Claude runs with its default behavior, and the Gemini sheet holds only `gemini/boss.md`
-and `gemini/tools.md`. `brain/README.md` has the details.
+and `gemini/tools.md`. `npm run setup` offers step 1 and the workers' line of step 3 (`SB_POLICY_RESOLVER`), and does
+step 2 when Gemini's tool is installed. `brain/README.md` has the details.
 
 **1. Standing rules.** Both bosses work from `~/.claude/CLAUDE.md`. This backs yours up and writes the new
 rules beside it, as `~/.claude/CLAUDE.switchboard-brain.md`; it also adds three engineering rules to
@@ -118,7 +165,7 @@ after every change to the rules (or System health -> Refresh):
     node scripts/gemini-rules.mjs --check
 
 **3. The model policy.** Fit the models in `brain/fleet/model-policy.json` to your accounts, set these in the
-environment Switchboard starts with, and restart it:
+environment Switchboard starts with or in `.env`, and restart it:
 
     SB_POLICY_RESOLVER=/absolute/path/to/switchboard/brain/fleet/lib/resolve-policy.mjs
     SB_ROUTER_CMD=node /absolute/path/to/switchboard/brain/fleet/lib/resolve-policy.mjs mechanical chat_router
@@ -143,15 +190,15 @@ failing for all four: the resolver then prints its errors and no route. About th
 
 ## How it works
 
-- **Daemon** (`server/`, Node 24, runs as `switchboard.service`, a systemd user unit).
+- **Daemon** (`server/`, Node 24, `npm start` or a background service of your own).
 - **Reading**: transcripts in `~/.claude/projects/<folder>/*.jsonl` (read-only, tailed
   by byte offset) and Claude's live registry `~/.claude/sessions/<pid>.json` (never the
   `.key` files). `server/transcript.ts` is the only code that knows Claude's file format;
   `test/transcript.test.ts` pins it.
 - **Running**: a session started or taken over here runs as
   `claude -p --input-format stream-json --output-format stream-json ... --dangerously-skip-permissions`
-  inside a shim (`shim/shim.mjs`) that is its own transient unit (`switchboard-s-*`), so a
-  daemon restart never stops a reply. Sessions launch from `~` (Claude keys memory by folder)
+  inside a shim (`shim/shim.mjs`) that is its own transient systemd unit (`switchboard-s-*`) or, without
+  systemd, its own detached process, so a daemon restart never stops a reply. Sessions launch from `~` (Claude keys memory by folder)
   with the same environment a terminal tab gets. Idle ones stop after 30 minutes; the next
   message resumes them.
 - **Bosses**: the switch at the bottom of the list ("New chats go to") decides who runs every chat made from
@@ -190,7 +237,8 @@ failing for all four: the resolver then prints its errors and no route. About th
   its work unfinished. A question a worker waits on is passed to its boss once. Long
   replies are cut, with the path of the whole transcript.
 - **Council**: three seats (Claude Fable, OpenAI Astra, Gemini Neon) answer one brief alone, with no
-  tools, under either boss; the boss rules (`scripts/council-mcp.mjs`).
+  tools, under either boss; the boss rules (`scripts/council-mcp.mjs`). Astra and Neon also run in a box
+  that keeps every file read-only but their own (`scripts/lib/council-box.mjs`).
 - **Delivery**: a worker's result and a heartbeat are written to the database before they are sent and
   retried until they are in the chat (`server/effects.ts`). Every message Switchboard itself writes is
   on record as such, so none is ever read as the owner's. In the conversation each is a card that says
@@ -342,7 +390,7 @@ failing for all four: the resolver then prints its errors and no route. About th
   usage line are the same percentages as the words. Motion stops under `prefers-reduced-motion`.
 - **Take over**: only when the terminal copy is idle. It checks the pid, start time and
   owner, sends SIGTERM, waits for exit, then resumes here. **Open in terminal** does the
-  reverse in a new terminal tab (`SB_TERMINAL`, `konsole` by default).
+  reverse in a new terminal tab (`SB_TERMINAL`; the default is under Set up).
 - **Security**: every session can run anything, so the server binds 127.0.0.1, checks the
   Host header, requires an exact Origin on every write and on the WebSocket, and refuses
   proxied requests unless they carry the owner's Tailscale login (tailnet is off until
@@ -355,6 +403,10 @@ failing for all four: the resolver then prints its errors and no route. About th
     npm test             # transcript adapter, pairing, search, grouping, branch placement, alert, background and usage fixtures
     npm run test:brain   # the bundled brain: the model policy, its resolver and the installer
     npm run typecheck     # the server; the page: npx tsc --noEmit -p web/tsconfig.json
+    npm run setup -- --check               # what is installed, and how sessions run here
+
+As a systemd user service named `switchboard`:
+
     systemctl --user restart switchboard   # sessions keep running
     journalctl --user -u switchboard -f
     systemctl --user list-units 'switchboard-s-*'   # sessions running here

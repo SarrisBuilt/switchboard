@@ -2,6 +2,8 @@
 
 A minimal, domain-neutral brain for disciplined multi-agent work: standing rules, a Layer-0 constitution, and one policy that decides which model runs which job. Switchboard uses it for dual-boss operation, and it works on its own with Claude Code.
 
+Codex is optional: without it, the rules send its reviews and fact checks to a fresh, read-only Claude Opus session.
+
 It holds zero client data, zero domain playbooks, and zero credentials. Keep your own playbooks in a separate private repository (`knowledge/_manifest.md` says how to connect them).
 
 Paths on this page are relative to this folder, `brain/`, unless they start with `/` or `~`.

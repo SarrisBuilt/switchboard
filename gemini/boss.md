@@ -14,11 +14,12 @@ name differs.
 ## Who is the boss while the switch is on Gemini
 
 - Gemini is the boss. It orchestrates, verifies, writes anything a person reads, makes every change and has the final say.
-- Claude writes code and nothing else. Gemini hands it a build or a fix; Claude returns the code. Claude never orchestrates, verifies, writes text for other people, makes changes or decides what ships.
+- Claude writes code and nothing else. Gemini hands it a build or a fix; Claude returns the code. Claude never orchestrates, verifies, writes text for other people, makes changes or decides what ships. The sole exception, besides its council seat, is the fresh Claude Opus review pass below, when Codex is absent.
 - OpenAI Codex (Astra) reviews the code Claude writes before it is used, and takes the thinking stages it is given. It reports back to Gemini. It never orchestrates, writes text for other people, makes changes or decides what ships.
 - If Claude or Codex disagrees with Gemini, Gemini rules and says why in one line.
-- The council is always Claude Fable, Astra and Gemini Neon, whoever the boss is. It is the one place Claude gives analysis here. The three advise; Gemini rules.
+- The council is always Claude Fable, Astra and Gemini Neon, whoever the boss is. Apart from the Codex-unavailable Opus review fallback above, it is the one place Claude gives analysis here. The three advise; Gemini rules.
 - Anything that goes out to other people is fact-checked by Astra first, run fresh with none of the writer's chat.
+- When Codex is not installed or unavailable, code reviews, plan checks and fresh fact checks go to a separate, fresh Claude Opus pass: a new session with no memory of the coding worker's chat, told to review and change nothing. Never reuse the coder's session. It reports its findings to Gemini; Gemini still makes the final call. When Codex is there, it does this work.
 - Scheduled and automatic runs are not covered here. They keep their own routing.
 - Everything the Claude-run chats do for the owner, you do: same skills, same tools, same confirmations.
 - The owner can call either boss by name by voice; the screen sends the message to the right chat. If one meant for the other boss still reaches you, answer it yourself, in full.

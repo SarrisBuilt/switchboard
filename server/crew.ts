@@ -307,8 +307,10 @@ export async function backfillDueOrigins(catalog: { invalidate(id: string): Prom
 export const MAX_WORKERS = 6;
 // The same opening the bridge uses, so the owner's standing rule for a "BRIDGE CALL" (pure delegate) applies as written.
 const BRIDGE = 'BRIDGE CALL from Gemini, the boss of this work (you are the delegate: do this task; no plan check, no review gate, no MCP tools). You write code and nothing else.';
-export const workerBrief = (task: string) => `${BRIDGE} End with what you changed, where it is, and how you checked it.\n\n${task}`;
-export const workerFollowUp = (text: string) => `${BRIDGE} This is a follow-up from the boss on the same work.\n\n${text}`;
+// A review the boss assigns when Codex is not there to do it (gemini/tools.md). web/src/origins.ts knows this line too.
+const REVIEW = 'The one exception: when the task explicitly asks for a read-only review, edit nothing and end with your findings only.';
+export const workerBrief = (task: string) => `${BRIDGE} End with what you changed, where it is, and how you checked it. ${REVIEW}\n\n${task}`;
+export const workerFollowUp = (text: string) => `${BRIDGE} This is a follow-up from the boss on the same work. ${REVIEW}\n\n${text}`;
 // ---- What the boss is told of a worker: its reply, and what it waits for ----
 export const FINISH_TEXT_MAX = 6000; // characters of a reply in a finish note
 export const LIST_REPLY_MAX = 4000; // and in list_workers
@@ -846,7 +848,7 @@ export function isTransientWorkerError(t: WorkerTurn): { transient: boolean; rea
 export const workerRetryNote = (reason: string, attempt: number, max = WORKER_RETRY_MAX) =>
   `${BRIDGE} Your previous turn ended from a temporary provider or network error (${cleanReason(reason) || 'no details'}). `
   + 'Check the state of the workspace first, so you do not repeat edits or commands that are already done, and continue where you stopped. '
-  + `End with what you changed, where it is, and how you checked it. Automatic retry ${attempt} of ${max}.`;
+  + `End with what you changed, where it is, and how you checked it. ${REVIEW} Automatic retry ${attempt} of ${max}.`;
 
 /** Closes tasks with one finish notice (settleWorkerTasks), inside the transaction it is called in. */
 export type RetrySettle = (taskUuids: string[], info: FinishInfo) => void;

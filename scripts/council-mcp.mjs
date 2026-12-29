@@ -15,6 +15,7 @@ import crypto from 'node:crypto';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { box } from './lib/council-box.mjs';
 
 const SEATS = {
   fable: { who: 'Claude Fable', model: 'fable', effort: 'xhigh' },
@@ -44,9 +45,9 @@ const save = (file, text) => { fs.writeFileSync(`${file}.tmp`, text, { mode: 0o6
 const ENV_OK = /^(HOME|USER|LOGNAME|SHELL|PATH|LANG|LANGUAGE|LC_\w+|TZ|TERM|NO_COLOR|XDG_\w+|DBUS_SESSION_BUS_ADDRESS|CODEX_HOME|SSL_CERT_\w+|NODE_EXTRA_CA_CERTS|(HTTPS?|NO|ALL)_PROXY|(https?|no|all)_proxy)$/;
 const seatEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => ENV_OK.test(k)));
 
-function run(cmd, args, { cwd, stdin }) {
+function run(cmd, args, { cwd, stdin, env }) {
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, { cwd, env: seatEnv(), stdio: ['pipe', 'pipe', 'pipe'], detached: true }); // its own group, so the time limit stops everything it started
+    const child = spawn(cmd, args, { cwd, env: { ...seatEnv(), ...env }, stdio: ['pipe', 'pipe', 'pipe'], detached: true }); // its own group, so the time limit stops everything it started
     let stdout = ''; let stderr = ''; let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ } }, LIMIT_MS);
     child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8'); // a character split across two chunks stays whole
@@ -66,9 +67,8 @@ function run(cmd, args, { cwd, stdin }) {
 // other process (or its environment), and only the tool's own folder writable (its sign-in and conversation record).
 // Inside the box Codex's shell cannot start at all (its own sandbox does not nest), which leaves that seat no tools.
 // A tool installed under /tmp would vanish with it, so its folder is shown again, read-only. A tool never signed in has no
-// folder of its own yet (bind-try): the seat then says what is missing.
-const box = (own, bin) => ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', ...(bin.startsWith('/tmp/') ? ['--ro-bind', path.dirname(bin), path.dirname(bin)] : []),
-  '--bind-try', own, own, '--unshare-pid', '--dir', '/tmp/seat', '--chdir', '/tmp/seat', '--die-with-parent'];
+// folder of its own yet (bind-try): the seat then says what is missing. On macOS the box is the system's own sandbox: files
+// read-only the same way, other processes closed to it, but /tmp can be read. No box, no seat (lib/council-box.mjs).
 const CODEX_OFF = ['apps', 'plugins', 'remote_plugin', 'browser_use', 'browser_use_external', 'computer_use', 'image_generation', 'in_app_browser', 'multi_agent'];
 async function answer(name, prompt, tmp) {
   const s = SEATS[name];
@@ -81,12 +81,14 @@ async function answer(name, prompt, tmp) {
   if (name === 'astra') {
     const last = path.join(tmp, 'last.txt');
     const own = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
-    const r = await run('bwrap', [...box(own, BIN.astra), '--bind', tmp, tmp, '--chdir', tmp, BIN.astra, 'exec', '--ignore-user-config', ...CODEX_OFF.flatMap((f) => ['--disable', f]), '-c', 'web_search="disabled"',
-      '--json', '--skip-git-repo-check', '-s', 'read-only', '--ephemeral', '-o', last, '-m', s.model, '-c', `model_reasoning_effort="${s.effort}"`, prompt], { cwd: tmp });
+    const b = box({ own, bin: BIN.astra, tmp, keepTmp: true });
+    const r = await run(b.cmd, [...b.args, 'exec', '--ignore-user-config', ...CODEX_OFF.flatMap((f) => ['--disable', f]), '-c', 'web_search="disabled"',
+      '--json', '--skip-git-repo-check', '-s', 'read-only', '--ephemeral', '-o', last, '-m', s.model, '-c', `model_reasoning_effort="${s.effort}"`, prompt], { cwd: tmp, env: b.env });
     let text = ''; try { text = fs.readFileSync(last, 'utf8'); } catch { /* no answer */ }
     return { ...r, text };
   }
-  const r = await run('bwrap', [...box(path.join(os.homedir(), '.gemini'), BIN.neon), BIN.neon, '--output-format', 'stream-json', '--disable-slash-commands', '--model', s.model, '-p', prompt], { cwd: tmp });
+  const b = box({ own: path.join(os.homedir(), '.gemini'), bin: BIN.neon, tmp });
+  const r = await run(b.cmd, [...b.args, '--output-format', 'stream-json', '--disable-slash-commands', '--model', s.model, '-p', prompt], { cwd: tmp, env: b.env });
   // One event per line. The answer is the last message of the turn; "response" joins every message, progress notes included.
   const said = new Map(); let end = null;
   for (const line of r.stdout.split('\n')) {

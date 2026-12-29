@@ -1182,7 +1182,7 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
         const coder = await executor().catch((e) => ({ unavailable: (e as Error).message }));
         return {
           setups: crew.setups.list().map((s) => ({ name: s.name, runs_on: s.boss, model: s.model, effort: s.effort, when_to_use: s.notes, has_extra_instruction: !!s.prompt })),
-          workers: [{ who: 'claude', does: 'Writes code and nothing else. Its model and effort come from the hub\'s own settings, never from a setup.', ...coder }],
+          workers: [{ who: 'claude', does: 'Writes code and nothing else, unless its task explicitly asks for a read-only review. Its model and effort come from the hub\'s own settings, never from a setup.', ...coder }],
           also: 'Astra is not a worker chat: reach it through the codex tools (codex_review, codex_run, codex_second_opinion).',
         };
       }

@@ -14,6 +14,7 @@ import { Effects } from './effects.ts';
 import { HealthBoard, FailureCounter, type HealthEntry } from './health.ts';
 import { attachHealth as attachSearchHealth } from './search.ts';
 import { rulesMonitor } from './gemini-rules.ts';
+import { resolveLauncher } from './platform.ts';
 
 // The health board: each part below claims its own line on it and is the only one that writes there.
 const health = new HealthBoard();
@@ -75,9 +76,9 @@ if (config.progressCmd.length && config.progressSweep) {
 // Filed by topic: each new chat goes into the group it belongs to once its first reply is in.
 if (config.filingCmd.length && config.filingSweep) startFiling(catalog, watched('filing', 'Idle'));
 
-console.log(`data ${config.dataDir} | runs ${config.runDir} | sessions launch in ${config.defaultCwd}${config.claudeArgs.length ? ` with ${config.claudeArgs.join(' ')}` : ''}`);
+console.log(`data ${config.dataDir} | runs ${config.runDir} (${resolveLauncher()}) | sessions launch in ${config.defaultCwd}${config.claudeArgs.length ? ` with ${config.claudeArgs.join(' ')}` : ''}`);
 
-// Shims are separate units: stopping the daemon never stops a session. What is being delivered gets a moment to finish.
+// Shims are units or processes of their own: stopping the daemon never stops a session. What is being delivered gets a moment to finish.
 let stopping = false;
 const stop = async () => {
   if (stopping) return;

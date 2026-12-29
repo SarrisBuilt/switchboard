@@ -1,7 +1,8 @@
 // One shim per session started from Switchboard. It owns the claude process, so the
 // daemon can restart (or crash) without killing a reply in progress. Each shim runs as
-// its own transient systemd user unit (KillMode=process: anything the session starts in
-// the background outlives it, like it would in a terminal tab).
+// its own transient systemd user unit (KillMode=process), or as a detached process where there
+// is no systemd: either way, anything the session starts in the background outlives it, like
+// it would in a terminal tab.
 //
 // Wire protocol on a unix socket in the 0700 run dir, one message per line:
 //   shim -> daemon   H{hello}  E<seq> <raw claude stdout line>  A{ack}  X{exit}

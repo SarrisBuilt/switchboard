@@ -121,7 +121,7 @@ test('a turn the owner stopped is told from one that broke, also from a shim tha
 
 test('the hub and its shims: an old one is replaced once idle, and a broken turn is told from a stopped one', async (t) => {
   assert.equal(config.runDir, path.join(dir, 'run'));
-  fs.mkdirSync(config.runDir, { recursive: true });
+  fs.mkdirSync(config.runDir, { recursive: true, mode: 0o700 });
   const waitFor = async (fn: () => unknown) => {
     for (const until = Date.now() + 5000; !fn();) { if (Date.now() > until) throw new Error('Timed out'); await new Promise((r) => setTimeout(r, 10)); }
   };

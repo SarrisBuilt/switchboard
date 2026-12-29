@@ -86,8 +86,8 @@ assert.ok(seatNote, 'the council\'s seat note is where it was');
 const beat = { every: 30, prompt: '', until: Date.UTC(2026, 11, 22, 23, 59), next: 0 };
 const SURFACES: Record<string, [text: string, max: number]> = {
   'gemini/boss.md': [bossMd, 3100],
-  'gemini/tools.md': [toolsMd, 5200],
-  'boss tools': [JSON.stringify(bossTools), 3200],
+  'gemini/tools.md': [toolsMd, 5750],
+  'boss tools': [JSON.stringify(bossTools), 3300],
   'council tools': [JSON.stringify(councilTools), 1850],
   SEAT_NOTE: [seatNote, 750],
   'progress rubric': [text('server/progress-rubric.txt'), 3000],
@@ -98,9 +98,9 @@ const SURFACES: Record<string, [text: string, max: number]> = {
   CODEX_FALLBACK_PROMPT: [CODEX_FALLBACK_PROMPT, 690],
   'branch note, forking': [branchNote('id', true), 880],
   'branch note, resumed': [branchNote('id', false), 800],
-  workerBrief: [crew.workerBrief(''), 255],
-  workerFollowUp: [crew.workerFollowUp(''), 240],
-  workerRetryNote: [crew.workerRetryNote('503 Service Unavailable', 1, 3), 560],
+  workerBrief: [crew.workerBrief(''), 375],
+  workerFollowUp: [crew.workerFollowUp(''), 360],
+  workerRetryNote: [crew.workerRetryNote('503 Service Unavailable', 1, 3), 680],
   'finish note, no text': [crew.finishNote('w', 'id', { text: '' }), 155],
   'finish note, a report': [crew.finishNote('w', 'id', { text: 'Done' }), 155],
   'finish note, an error': [crew.finishNote('w', 'id', { error: true }), 155],
@@ -154,6 +154,17 @@ test('a worker is told of no boss or council tool, and of no MCP or Codex', () =
   }
 });
 
+test('every text a worker is given lets it do a read-only review its task explicitly asks for', () => {
+  const task = 'This is a read-only review of the parser.';
+  for (const [what, s] of [['the brief', crew.workerBrief(task)], ['a follow-up', crew.workerFollowUp(task)], ['a retry', crew.workerRetryNote('503', 1, 3)]]) {
+    const code = s.indexOf('You write code and nothing else.'), review = s.indexOf('The one exception: when the task explicitly asks for a read-only review, edit nothing and end with your findings only.');
+    assert.ok(code >= 0 && review > code, `${what}: code is the rule, a review the exception`);
+    assert.ok(review > s.indexOf('End with what you changed'), `${what}: it also stands over the report of changes`);
+  }
+  assert.match(text('server/http.ts'), /does: 'Writes code and nothing else, unless its task explicitly asks for a read-only review\./);
+  assert.match(boss('start_worker').description, /unless the task explicitly asks for a read-only review/);
+});
+
 test('a locked chat is told of no boss or council tool, and that commands, files and search are out', () => {
   namesNoTool('the locked note', LOCKED_NOTE); namesNoTool('the locked Gemini prompt', lockedGeminiPrompt());
   assert.match(lockedGeminiPrompt(), /^You are Gemini on the owner's locked phone\./);
@@ -169,6 +180,15 @@ test('the sheet keeps the split: Gemini is the boss, Claude writes code only, As
     /- OpenAI Codex \(Astra\) reviews the code Claude writes before it is used/, /It never orchestrates, writes text for other people, makes changes or decides what ships\./, /- Anything that goes out to other people is fact-checked by Astra/]) assert.match(bossMd, say);
   for (const say of [/`codex_review` on every piece of code Claude returns, before it is used\./, /for the fact check of anything that goes out/, /Never ask it to decide, verify, or write for a person\./,
     /A worker is Claude, so it writes code and nothing else\./, /have Astra review the code with `codex_review` before it is used/]) assert.match(toolsMd, say);
+});
+
+test('without Codex, the sheet a Gemini chat gets sends reviews to a fresh, read-only Claude Opus pass', () => {
+  const { text: whole } = renderGeminiRules({ claudeMd: path.join(dir, 'no-CLAUDE.md') });
+  for (const say of [/The sole exception, besides its council seat, is the fresh Claude Opus review pass/, /When Codex is not installed or unavailable, code reviews, plan checks and fresh fact checks go to a separate, fresh Claude Opus pass/,
+    /Never reuse the coder's session\./, /Gemini still makes the final call\./, /`claude_run` with `allowed_tools` `\["Read","Grep","Glob"\]`, no `resume_session_id`/, /the `verifier` stage where the owner's rules name a model policy and that stage is Claude Opus, else `model: "opus"`/,
+    /look at `list_setups` first: only when it shows the worker's model is Opus, start a new worker/, /never review on another model instead: tell the owner in one line that the Opus review fallback is unavailable/,
+    /Apart from the Codex-unavailable Opus review fallback above, it is the one place Claude gives analysis here\./,
+    /Never use the coder's session or worker chat for a review\./, /\(or a fresh, read-only Claude Opus review pass when Codex is not installed or unavailable\)/]) assert.match(whole, say);
 });
 
 test('start_worker says what a worker really has', () => {

@@ -104,7 +104,9 @@ test('what a worker is told: a task, a follow-up, an automatic retry', () => {
     assert.deepEqual(look(v), ['Task from boss', 'neutral', 'boss_open', 'Open boss chat']);
     assert.equal(v.body, note);
   }
-  for (const [note, badge] of [[crew.workerRetryNote('API Error: 529\noverloaded', 2), `Automatic retry 2 of ${crew.WORKER_RETRY_MAX}`], [crew.workerRetryNote('', 1, 5), 'Automatic retry 1 of 5']]) {
+  const old = crew.workerRetryNote('', 1, 5).replace(/ The one exception: [^.]+\./, ''); // as written before a worker could be given a review
+  assert.doesNotMatch(old, /review, edit nothing/);
+  for (const [note, badge] of [[old, 'Automatic retry 1 of 5'], [crew.workerRetryNote('API Error: 529\noverloaded', 2), `Automatic retry 2 of ${crew.WORKER_RETRY_MAX}`], [crew.workerRetryNote('', 1, 5), 'Automatic retry 1 of 5']]) {
     const v = task(note);
     assert.deepEqual(look(v), [badge, 'warn', 'boss_open', 'Open boss chat']);
     assert.equal(v.body, note);

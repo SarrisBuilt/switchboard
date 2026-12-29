@@ -3,13 +3,14 @@
 // The registry check is a check, not a lock: someone resuming the same session by hand
 // at the same moment can still collide, and the list then shows two holders.
 import fs from 'node:fs';
-import { spawn } from 'node:child_process';
 import { config } from './config.ts';
 import { owners } from './db.ts';
 import { loginEnv } from './env.ts';
-import { isAlive, type Registry } from './registry.ts';
+import type { Registry } from './registry.ts';
+import { ensureSafeRunDir, isAlive, isOurClaude, launchTerminal, shq } from './platform.ts';
 import { UserError, ConfirmError, validId, noteArgs, type Engine, type Extra, type StartOpts } from './engine.ts';
 import { LOCKED, assertWorkerLaunch, execFlags, type Launch } from './launch.ts';
+export { shq } from './platform.ts';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -60,7 +61,7 @@ export class Ownership {
         }
         const pid = h.pid!;
         if (!isAlive(pid, h.procStart)) throw new UserError('That terminal process just changed. Try again.');
-        if (!isOurClaude(pid)) throw new UserError(`Process ${pid} does not look like your claude. Nothing was stopped.`);
+        if (!isOurClaude(pid, config.uid)) throw new UserError(`Process ${pid} does not look like your claude. Nothing was stopped.`);
         owners.set(id, 'takeover', `stopping terminal pid ${pid}`, pid);
         try {
           process.kill(pid, 'SIGTERM');
@@ -86,7 +87,7 @@ export class Ownership {
     });
   }
 
-  /** Stop the copy here, then open the session in a new Konsole tab. */
+  /** Stop the copy here, then open the session in a new terminal tab. */
   openInTerminal(id: string, cwd: string, launch: () => Launch, more: () => Promise<Extra>, check: () => void = () => {}) {
     if (!validId(id)) throw new UserError('Bad session id');
     return this.exclusive(id, async () => {
@@ -95,8 +96,8 @@ export class Ownership {
       if (rt && (rt.inFlight > 0 || rt.turn)) throw new UserError('Still replying. Stop it first, then open in a terminal.');
       if (rt && rt.bgTasks.length) throw new UserError(`${rt.bgTasks.length} background task${rt.bgTasks.length > 1 ? 's are' : ' is'} still running here; moving it would stop ${rt.bgTasks.length > 1 ? 'them' : 'it'}. Wait, or stop ${rt.bgTasks.length > 1 ? 'them' : 'it'} from the header.`);
       if (this.registry.holders(id, this.engine.ourPids()).length) throw new UserError('Already open in a terminal.');
-      const extra = noteArgs(await more(), `${config.runDir}/${id}.t${Date.now().toString(36)}.note`); // before anything stops: if this cannot be had, the copy here keeps running
-      fs.mkdirSync(config.runDir, { recursive: true, mode: 0o700 }); // the hook's marker lives there
+      const runDir = ensureSafeRunDir(config.runDir); // the hook's marker lives there
+      const extra = noteArgs(await more(), `${runDir}/${id}.t${Date.now().toString(36)}.note`); // before anything stops: if this cannot be had, the copy here keeps running
       check();
       const command = terminalCommand(id, launch(), extra); // read inside the gate, and also before anything stops: it throws for a worker that would start too wide
       owners.set(id, 'handoff', 'stopping here');
@@ -104,11 +105,8 @@ export class Ownership {
         if (rt) await this.engine.stop(id);
         const dir = fs.existsSync(cwd) ? cwd : config.home;
         let failed = '';
-        const child = spawn(config.terminal, ['--new-tab', '--workdir', dir, '-e', 'bash', '-ic', command], {
-          detached: true, stdio: 'ignore', env: await loginEnv(),
-        });
+        const child = launchTerminal(config.terminal, dir, command, await loginEnv(), runDir);
         child.on('error', (e) => { failed = e.message; });
-        child.unref();
         // Hold the session until the terminal copy shows up, so a message sent meanwhile
         // cannot start a second copy here.
         const until = Date.now() + 20_000;
@@ -119,7 +117,7 @@ export class Ownership {
         }
         if (failed) throw new UserError(`Could not start ${config.terminal}: ${failed}`);
         if (!this.registry.holders(id, this.engine.ourPids()).length) {
-          owners.set(id, 'error', 'Asked Konsole for a new tab, but the session has not shown up there. Check Konsole, or send a message to continue here.');
+          owners.set(id, 'error', `Asked ${config.terminal} for a new tab, but the session has not shown up there. Check ${config.terminal}, or send a message to continue here.`);
           return;
         }
         owners.clear(id);
@@ -144,17 +142,4 @@ export function terminalCommand(id: string, l: Launch, extra: { args: string[]; 
   // Set on the command itself: a tab of an already running terminal does not inherit our environment.
   const vars = Object.entries(env).map(([k, v]) => `${k}=${shq(v)} `).join('');
   return `${noPages ? 'unset CLAUDE_CODE_ARTIFACT; ' : ''}${vars}command claude --resume ${id} ${flags}; exec bash`;
-}
-
-/** One argument as a single-quoted shell word. */
-export const shq = (a: string) => `'${a.replaceAll("'", `'\\''`)}'`;
-
-function isOurClaude(pid: number) {
-  try {
-    const uid = fs.readFileSync(`/proc/${pid}/status`, 'utf8').match(/^Uid:\s+(\d+)/m)?.[1];
-    const cmd = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
-    return Number(uid) === config.uid && cmd.some((a) => /(^|\/)claude$/.test(a) || a.includes('/claude/versions/'));
-  } catch {
-    return false;
-  }
 }

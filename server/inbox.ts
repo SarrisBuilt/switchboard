@@ -7,7 +7,6 @@
 // background link. A reply goes over that link when the app takes replies there,
 // else to the open page. Reading and replying are for this box only (a local command that calls /api/inbox); the
 // phone only ever sends its list and the outcome of a reply.
-import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,6 +14,7 @@ import path from 'node:path';
 import { config } from './config.ts';
 import { UserError } from './engine.ts';
 import { oneLine } from './context.ts';
+import { LockBusy, runForLock, withFileLock, withFlock, type Ran } from './lockfile.ts';
 
 export type Msg = { id: string; app: string; who: string; text: string; at: number; canReply: boolean; cleared: boolean };
 export type Outcome = { outcome: 'handed' | 'refused' | 'unknown'; why?: string; app?: string; who?: string; data?: unknown };
@@ -292,25 +292,33 @@ export async function contacts(name: unknown, now = Date.now()): Promise<Outcome
 // connections on one login kick each other off. Unset = no WhatsApp sending.
 const WA_DIR = process.env.SB_WHATSAPP_DIR ?? '';
 const WA_LOCK = process.env.SB_WHATSAPP_LOCK || path.join(config.dataDir, 'whatsapp.lock');
+const WA_WAIT_MS = 60_000, WA_TOTAL_MS = 130_000;
 
-function whatsapp(number: string, text: string): Promise<Outcome> {
-  if (!WA_DIR) return Promise.resolve({ outcome: 'refused', why: 'WhatsApp sending is not set up on this computer.' });
-  return new Promise((resolve) => {
-    const child = execFile('flock', ['-w', '60', WA_LOCK, process.execPath, path.join(WA_DIR, 'send.mjs'), '--to', number.slice(1)],
-      { cwd: WA_DIR, timeout: 130_000, env: { HOME: os.homedir(), PATH: process.env.PATH ?? '/usr/bin:/bin' } },
-      (err, stdout, stderr) => {
-        if (String(stdout).includes('sent')) return resolve({ outcome: 'handed' });
-        const why = oneLine(stderr, 200);
-        // These stop before anything is sent; anything else may have come after WhatsApp took it.
-        // ("not linked" is only said before a message id exists, so before anything went out.)
-        if (/^(not linked|number is not on WhatsApp|bad number|no text|no number saved)$/.test(why)) {
-          return resolve({ outcome: 'refused', why: why === 'number is not on WhatsApp' ? 'That number is not on WhatsApp.' : `WhatsApp: ${why}.` });
-        }
-        resolve({ outcome: 'unknown', why: `WhatsApp did not confirm it (${why || (err?.killed ? 'timed out' : 'no answer')}). It may have gone out: check WhatsApp before trying again.` });
-      });
-    child.stdin?.on('error', () => {});
-    child.stdin?.end(text);
-  });
+async function whatsapp(number: string, text: string): Promise<Outcome> {
+  if (!WA_DIR) return { outcome: 'refused', why: 'WhatsApp sending is not set up on this computer.' };
+  const start = Date.now();
+  let ran: Ran | undefined;
+  try {
+    // Two locks: ours, in a file of its own, works everywhere. The bare name is locked too where there is `flock`, which is
+    // how a sender of the owner's own, or a Switchboard from before, takes its turn.
+    await withFileLock(`${WA_LOCK}.owner`, WA_WAIT_MS, (alsoFor) => withFlock(WA_LOCK, start + WA_WAIT_MS - Date.now(), async (fd) => {
+      ran = await runForLock(alsoFor, process.execPath, [path.join(WA_DIR, 'send.mjs'), '--to', number.slice(1)],
+        { cwd: WA_DIR, env: { HOME: os.homedir(), PATH: process.env.PATH ?? '/usr/bin:/bin' }, input: text, timeoutMs: start + WA_TOTAL_MS - Date.now(), fd });
+    }));
+  } catch (e: any) {
+    if (!ran) return { outcome: 'refused', why: e instanceof LockBusy ? 'Another WhatsApp message is still being sent. Try again in a minute.' : `WhatsApp was not started: ${oneLine(e.message, 200)}` };
+    console.error(`whatsapp lock: ${e.message}`); // it ran, and only letting go failed: what it said still counts
+  }
+  const { given, why: kept, timedOut, stdout, stderr } = ran!;
+  if (!given) return { outcome: 'refused', why: `WhatsApp was not started: ${oneLine(kept, 200)}` };
+  if (stdout.includes('sent')) return { outcome: 'handed' };
+  const why = oneLine(stderr, 200);
+  // These stop before anything is sent; anything else may have come after WhatsApp took it.
+  // ("not linked" is only said before a message id exists, so before anything went out.)
+  if (/^(not linked|number is not on WhatsApp|bad number|no text|no number saved)$/.test(why)) {
+    return { outcome: 'refused', why: why === 'number is not on WhatsApp' ? 'That number is not on WhatsApp.' : `WhatsApp: ${why}.` };
+  }
+  return { outcome: 'unknown', why: `WhatsApp did not confirm it (${why || (timedOut ? 'timed out' : 'no answer')}). It may have gone out: check WhatsApp before trying again.` };
 }
 
 const DAY_MS = 24 * 3600_000;

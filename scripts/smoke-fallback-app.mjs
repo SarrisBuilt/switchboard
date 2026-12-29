@@ -8,6 +8,7 @@ import { once } from 'node:events';
 import assert from 'node:assert/strict';
 import WebSocket from 'ws';
 import { claude, codex } from '../test/provider-fixtures.ts';
+import { resolveLauncher } from '../server/platform.ts';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-app-smoke-'));
 const port = 13000 + Math.floor(Math.random() * 15000);
@@ -17,7 +18,7 @@ const claudeDir = path.join(dir, 'claude-data');
 const project = path.join(claudeDir, 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-')); fs.mkdirSync(project, { recursive: true });
 fs.writeFileSync(path.join(dir, 'claude'), claude, { mode: 0o700 });
 fs.writeFileSync(path.join(dir, 'codex'), codex, { mode: 0o700 });
-const env = { ...process.env, HOME: dir, SB_PORT: String(port), SB_DATA: path.join(dir, 'data'), SB_RUN: path.join(dir, 'run'),
+const env = { ...process.env, SB_NO_DOTENV: '1', HOME: dir, SB_PORT: String(port), SB_DATA: path.join(dir, 'data'), SB_RUN: path.join(dir, 'run'),
   SB_CWD: cwd, SB_CLAUDE_DIR: claudeDir, SB_CLAUDE_BIN: path.join(dir, 'claude'), SB_CODEX_BIN: path.join(dir, 'codex'),
   SB_UNIT_PREFIX: `sb-fixture-${process.pid}`, SB_CONTEXT_CMD: '', SB_USAGE_CMD: '', SB_FLEET_CMD: '', SB_PUBLIC_ORIGIN: '',
   SOURCE: path.join(project, `${id}.jsonl`), AVAILABLE: path.join(dir, 'available'), RPC_LOG: path.join(dir, 'rpc.jsonl') };
@@ -71,7 +72,7 @@ try {
 finally {
   try { if(ws?.readyState===WebSocket.OPEN) await request('stop'); } catch {}
   await stopDaemon();
-  // Each fixture unit is scoped to this process and data directory.
-  const cleanup=spawn('systemctl',['--user','stop',`sb-fixture-${process.pid}-*`],{stdio:'ignore'}); await once(cleanup,'close');
+  // Each fixture unit is scoped to this process and data directory. A detached shim ends with its session.
+  if(resolveLauncher()==='systemd') { const cleanup=spawn('systemctl',['--user','stop',`sb-fixture-${process.pid}-*`],{stdio:'ignore'}); await once(cleanup,'close'); }
   fs.rmSync(dir,{recursive:true,force:true});
 }

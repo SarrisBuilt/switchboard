@@ -1,5 +1,5 @@
 // Sessions driven from Switchboard: one headless `claude -p` (stream-json) per session,
-// owned by a shim in its own systemd unit. The daemon only talks to shims over sockets.
+// owned by a shim in its own systemd unit, or a detached process where there is no systemd (platform.ts). The daemon only talks to shims over sockets.
 import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,6 +9,8 @@ import { execFile } from 'node:child_process';
 import { config, projectDirFor } from './config.ts';
 import { journalPath, quotaFailure, readProviderState } from './provider-state.ts';
 import { loginEnv } from './env.ts';
+import { UserError } from './errors.ts';
+import { assertSocketPathFits, ensureSafeRunDir, resolveLauncher, spawnDetached } from './platform.ts';
 import { owners, prefs, compactState, meta } from './db.ts';
 import type { Registry } from './registry.ts';
 import { LOCKED, WORKER_POLICY, assertWorkerLaunch, execFlags, normMode, stripWorkerOverrides, type Launch } from './launch.ts';
@@ -51,9 +53,7 @@ export function turnAlert(e: { is_error?: boolean; stopped?: boolean; subtype?: 
 export const covered = (e: { autonomous?: boolean; user_message_uuids?: unknown }) =>
   (e.autonomous ? 0 : Array.isArray(e.user_message_uuids) && e.user_message_uuids.length ? e.user_message_uuids.length : 1);
 
-export class UserError extends Error {
-  ambiguous = false;
-}
+export { UserError } from './errors.ts';
 /** Needs an explicit yes from the owner (the client asks, then repeats the request with force). */
 export class ConfirmError extends UserError {
   confirm = true;
@@ -263,11 +263,13 @@ export class Engine extends EventEmitter {
     if (holders.length) {
       throw new UserError(`Open in ${holders[0].entrypoint === 'cli' ? 'a terminal' : 'another process'} (pid ${holders.map((h) => h.pid).join(', ')}). Take it over first.`);
     }
-    fs.mkdirSync(config.runDir, { recursive: true, mode: 0o700 });
+    const runDir = ensureSafeRunDir(config.runDir);
     const gen = `${Date.now().toString(36)}${crypto.randomBytes(2).toString('hex')}`;
-    const sock = path.join(config.runDir, `${id}.${gen}.sock`);
-    const exitFile = path.join(config.runDir, `${id}.${gen}.exit.json`);
-    const cfgPath = path.join(config.runDir, `${id}.${gen}.cfg.json`);
+    const sock = path.join(runDir, `${id}.${gen}.sock`);
+    const exitFile = path.join(runDir, `${id}.${gen}.exit.json`);
+    const cfgPath = path.join(runDir, `${id}.${gen}.cfg.json`);
+    assertSocketPathFits(sock);
+    const launcher = resolveLauncher();
     const rt = this.blank(id, sock, exitFile, 'starting');
     rt.effort = opts.launch?.effort ?? null;
     rt.locked = opts.launch?.mode === LOCKED;
@@ -277,11 +279,14 @@ export class Engine extends EventEmitter {
     this.emit('state', id);
 
     try {
-      const extra = noteArgs(await opts.extra?.(), path.join(config.runDir, `${id}.${gen}.note`));
+      const extra = noteArgs(await opts.extra?.(), path.join(runDir, `${id}.${gen}.note`));
       const cfg = buildClaudeLaunch(id, opts, extra, await loginEnv(), { sock, exitFile }, rt.lockedToken); // throws before anything is written when a worker would start too wide
       fs.writeFileSync(cfgPath, JSON.stringify(cfg), { mode: 0o600 });
-      await run('systemd-run', ['--user', '--collect', '--quiet', `--unit=${config.unitPrefix}-${id.slice(0, 8)}-${gen}`, '--property=KillMode=process',
+      // The same shim, given the same file, either way: what a session may do is settled in that file.
+      if (launcher === 'systemd') await run('systemd-run', ['--user', '--collect', '--quiet', `--unit=${config.unitPrefix}-${id.slice(0, 8)}-${gen}`, '--property=KillMode=process',
         `--description=Switchboard session ${id}`, `--working-directory=${opts.cwd}`, config.nodeBin, config.shimPath, cfgPath]);
+      // The shim gets the session's environment, so nothing env.ts keeps from a session reaches it through its shim.
+      else await spawnDetached(config.nodeBin, [config.shimPath, cfgPath], { cwd: opts.cwd, env: cfg.env });
       await this.connect(rt, 15_000);
     } catch (e) {
       fs.rmSync(cfgPath, { force: true });
@@ -306,7 +311,9 @@ export class Engine extends EventEmitter {
   /** Reattach to shims that survived a daemon restart; collect exits that happened meanwhile. */
   async recover() {
     let names: string[] = [];
-    try { names = fs.readdirSync(config.runDir); } catch { return; }
+    if (!fs.existsSync(config.runDir)) return;
+    const runDir = ensureSafeRunDir(config.runDir); // before anything in it is believed
+    names = fs.readdirSync(runDir);
     const socks = new Map<string, string[]>();
     for (const f of names) {
       const m = f.match(RUN_FILE);
@@ -315,18 +322,18 @@ export class Engine extends EventEmitter {
       if (kind === 'note') {
         // A terminal's marker (gen t…) stays while a terminal holds the session; a shim's while its sock is there.
         const live = gen.startsWith('t') ? this.registry.holders(id).length > 0 : names.includes(`${id}.${gen}.sock`);
-        if (!live) fs.rmSync(path.join(config.runDir, f), { force: true });
+        if (!live) fs.rmSync(path.join(runDir, f), { force: true });
         continue;
       }
       if (kind === 'exit.json') {
         if (!names.includes(`${id}.${gen}.sock`)) {
           // The session ended while the daemon was down: say so if it was not a clean exit.
           try {
-            const x = JSON.parse(fs.readFileSync(path.join(config.runDir, f), 'utf8'));
+            const x = JSON.parse(fs.readFileSync(path.join(runDir, f), 'utf8'));
             // Kept on the session (shown as its error) since nobody is connected yet at startup.
             if (x.code !== 0) owners.set(id, 'error', `This session stopped while Switchboard was restarting (${x.signal ?? `code ${x.code}`}). Send a message to start it again.`);
           } catch { /* unreadable record */ }
-          fs.rmSync(path.join(config.runDir, f), { force: true });
+          fs.rmSync(path.join(runDir, f), { force: true });
         }
       } else {
         if (!socks.has(id)) socks.set(id, []);
@@ -338,7 +345,7 @@ export class Engine extends EventEmitter {
       gens.sort();
       const gen = gens.at(-1)!;
       if (gens.length > 1) console.error(`session ${id} has ${gens.length} shims; attaching to the newest (${gen})`);
-      const rt = this.blank(id, path.join(config.runDir, `${id}.${gen}.sock`), path.join(config.runDir, `${id}.${gen}.exit.json`), 'running');
+      const rt = this.blank(id, path.join(runDir, `${id}.${gen}.sock`), path.join(runDir, `${id}.${gen}.exit.json`), 'running');
       // The stored effort is what the process was launched with or last confirmed.
       rt.effort = prefs.get(id)?.effort ?? null;
       this.runtimes.set(id, rt);
@@ -382,7 +389,8 @@ export class Engine extends EventEmitter {
         c.on('error', () => {
           if (hello) return;
           if (Date.now() < deadline) setTimeout(attempt, 150);
-          else reject(new UserError('The session process did not start. See `journalctl --user -u switchboard-s-*`.'));
+          else reject(new UserError(`The session process did not start. ${resolveLauncher() === 'systemd' ? `See \`journalctl --user -u ${config.unitPrefix}-*\`.`
+            : `Check that ${config.shimPath} and ${rt.sock} can be read and written, and that nothing stops background processes here.`}`));
         });
         c.on('close', () => { if (hello && rt.conn === c) this.onDisconnect(rt); });
       };

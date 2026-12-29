@@ -29,7 +29,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
   else if (e.id !== undefined) out({ id: e.id, result: e.method === 'session/prompt' ? { stopReason: 'end_turn' } : {} }); });`);
 const policy = script('policy.cjs', `console.log(JSON.stringify({ model: 'haiku', effort: null }));`);
 Object.assign(process.env, {
-  HOME: dir, PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, SB_DATA: path.join(dir, 'data'), SB_RUN: path.join(dir, 'run'), SB_PORT: String(port), SB_CWD: dir, SB_CLAUDE_DIR: path.join(dir, '.claude'),
+  HOME: dir, PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, SB_DATA: path.join(dir, 'data'), SB_RUN: path.join(dir, 'run'), SB_LAUNCHER: 'systemd', SB_PORT: String(port), SB_CWD: dir, SB_CLAUDE_DIR: path.join(dir, '.claude'),
   SB_CLAUDE_BIN: claude, SB_GEMINI_BIN: agy, SB_GEMINI_MODEL: '', SB_GEMINI_RULES: path.join(dir, 'rules.md'), SB_ROUTER_CMD: `${process.execPath} ${policy}`, SB_CONTEXT_CMD: '', SB_PUBLIC_ORIGIN: '', SB_POLICY_RESOLVER: path.join(dir, 'none.mjs'),
 });
 fs.writeFileSync(path.join(dir, 'rules.md'), 'Rules');

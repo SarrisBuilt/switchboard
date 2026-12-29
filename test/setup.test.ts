@@ -1,0 +1,137 @@
+// scripts/setup.mjs: its two read-only modes look and tell, and change nothing.
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+
+const REPO = path.resolve(import.meta.dirname, '..');
+const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sb-setup-')));
+after(() => fs.rmSync(dir, { recursive: true, force: true }));
+// A copy of the parts setup uses, so this checkout's own .env and build neither show nor matter.
+const root = path.join(dir, 'switchboard'), home = path.join(dir, 'home'), bin = path.join(dir, 'bin');
+for (const d of ['scripts', 'server', 'gemini', 'brain']) fs.cpSync(path.join(REPO, d), path.join(root, d), { recursive: true });
+fs.copyFileSync(path.join(REPO, 'package.json'), path.join(root, 'package.json'));
+fs.mkdirSync(home); fs.mkdirSync(bin);
+// Every program setup could start leaves a trace here instead of doing anything.
+const ran = path.join(dir, 'ran');
+for (const f of ['claude', 'npm', 'npx', 'curl', 'bash', 'git']) fs.writeFileSync(path.join(bin, f), `#!/bin/sh\necho ${f} "$@" >> '${ran}'\n`, { mode: 0o755 });
+const setup = (...args: string[]) => spawnSync(process.execPath, [path.join(root, 'scripts', 'setup.mjs'), ...args], { encoding: 'utf8', input: '', env: { HOME: home, PATH: bin, SB_LAUNCHER: 'detached' } });
+/** Every file under the copy and the home, with what is in it. */
+const disk = () => [root, home].flatMap((d) => fs.readdirSync(d, { recursive: true, withFileTypes: true }).map((e) => { const f = path.join(e.parentPath, e.name); return [f, e.isFile() ? `${fs.statSync(f).mtimeMs} ${fs.readFileSync(f, 'base64').length}` : 'dir']; }));
+
+test('--check and --dry-run end well and change nothing on disk', () => {
+  const before = disk();
+  const check = setup('--check');
+  assert.equal(check.status, 0, check.stderr);
+  for (const re of [/Node +\d+\./, /Sessions run as +detached/, new RegExp(`claude +${bin}/claude`), /agy +(not installed|\/)/, new RegExp(`Starter brain +bundled: ${root}/brain$`, 'm'), /Model policy +not linked/, /Standing rules +not installed/, /\.env +none/, /Web page +not built/]) assert.match(check.stdout, re);
+  const dry = setup('--dry-run');
+  assert.equal(dry.status, 0, dry.stderr);
+  assert.match(dry.stdout, /Nothing was changed/);
+  assert.match(dry.stdout, /Claude Code: already installed/);
+  assert.ok(dry.stdout.includes(`Model policy: offer to link ${root}/brain/fleet/lib/resolve-policy.mjs`));
+  assert.match(dry.stdout, /Standing rules: offer to run: node brain\/install\.mjs/);
+  assert.match(dry.stdout, /\.env: add SB_CLAUDE_BIN(, SB_\w+)*, SB_POLICY_RESOLVER\./);
+  assert.match(dry.stdout, /npm run build/);
+  assert.deepEqual(disk(), before);
+  assert.equal(fs.existsSync(ran), false, 'no program was started');
+});
+
+test('what is there is found, a secret in .env is not shown, and settings already made are kept', () => {
+  const env = path.join(root, '.env'), rules = path.join(home, '.claude'), policy = `${root}/brain/fleet/lib/resolve-policy.mjs`;
+  fs.writeFileSync(env, 'SB_CLAUDE_BIN=/mine\nSB_SECRET=hush-hush\n');
+  fs.mkdirSync(rules); fs.writeFileSync(path.join(rules, 'CLAUDE.switchboard-brain.md'), 'new');
+  const before = disk();
+  const check = setup('--check'), dry = setup('--dry-run');
+  assert.match(check.stdout, /Standing rules +written, not in use yet: .*CLAUDE\.switchboard-brain\.md/);
+  assert.match(check.stdout, /SB_CLAUDE_BIN, SB_SECRET/);
+  assert.ok(!(check.stdout + dry.stdout).includes('hush-hush'));
+  assert.match(dry.stdout, /\.env: add (SB_GEMINI_BIN, |SB_CODEX_BIN, )*SB_POLICY_RESOLVER\./);
+  assert.deepEqual(disk(), before);
+  // Linked, and the constitution imported by the owner's own rules: both are kept.
+  fs.appendFileSync(env, `SB_POLICY_RESOLVER=${policy}\n`); fs.writeFileSync(path.join(rules, 'CLAUDE.md'), `Mine.\n@${root}/brain/fleet/constitution.md\n`);
+  const linked = setup('--check').stdout, kept = setup('--dry-run').stdout;
+  assert.ok(linked.includes(`linked: ${policy}\n`) && linked.includes(`in use: ${rules}/CLAUDE.md`));
+  assert.match(kept, /Model policy: already linked .*, kept\./); assert.match(kept, /Standing rules: already in use, kept\./);
+  assert.doesNotMatch(kept, /\.env: add .*SB_POLICY_RESOLVER/);
+  assert.equal(fs.existsSync(ran), false);
+});
+
+test('the bundled brain is what is used: at a path with a space it is refused, as its installer does, and without it setup goes on', () => {
+  for (const [name, brain, says] of [['with space', true, /not usable: move Switchboard to a path with no spaces first: .*with space/], ['no-brain', false, /not found at .*no-brain\/brain/]] as const) {
+    const copy = path.join(dir, name);
+    for (const d of ['scripts', 'server', ...(brain ? ['brain'] : [])]) fs.cpSync(path.join(REPO, d), path.join(copy, d), { recursive: true });
+    for (const mode of ['--check', '--dry-run']) {
+      const r = spawnSync(process.execPath, [path.join(copy, 'scripts', 'setup.mjs'), mode], { encoding: 'utf8', input: '', env: { HOME: home, PATH: bin, SB_LAUNCHER: 'detached' } });
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(r.stdout, says, `${name} ${mode}`);
+      assert.doesNotMatch(r.stdout, /SB_POLICY_RESOLVER\.|offer to (link|run)/);
+    }
+  }
+  assert.equal(fs.existsSync(ran), false);
+});
+
+test('a name is only ever a name: --undo as the answer writes the rules and takes nothing away', async () => {
+  const copy = path.join(dir, 'asked'), own = path.join(dir, 'asked-home'), claude = path.join(own, '.claude');
+  for (const d of ['scripts', 'server', 'brain']) fs.cpSync(path.join(REPO, d), path.join(copy, d), { recursive: true });
+  fs.mkdirSync(path.join(copy, 'web', 'dist'), { recursive: true }); fs.writeFileSync(path.join(copy, 'web', 'dist', 'index.html'), ''); // built already
+  fs.mkdirSync(own);
+  const env = { HOME: own, PATH: bin, SB_LAUNCHER: 'detached' };
+  assert.equal(spawnSync(process.execPath, [path.join(copy, 'brain', 'install.mjs'), 'Ada'], { env }).status, 0);
+  const kept = () => ['switchboard-brain.added', 'rules/lean-code.md', 'rules/db-tables.md', 'rules/concurrency-locks.md'].map((f) => fs.readFileSync(path.join(claude, f), 'utf8'));
+  const before = kept();
+  // The real wizard, told that its pipes are a terminal, and answered as it asks.
+  const tty = 'data:text/javascript,process.stdin.isTTY=process.stdout.isTTY=true';
+  const child = spawn(process.execPath, ['--import', tty, path.join(copy, 'scripts', 'setup.mjs')], { env, timeout: 30_000 });
+  let out = '', seen = 0;
+  child.stdout.setEncoding('utf8').on('data', (s) => {
+    out += s;
+    const q = out.slice(seen).match(/\[(?:Y\/n|y\/N)\] |\(Enter for "the operator"\) /);
+    if (!q) return;
+    const asked = out.slice(seen); seen = out.length;
+    child.stdin.write(q[0].startsWith('(Enter') ? '--undo\n' : /Write them again/.test(asked) ? 'y\n' : 'n\n');
+  });
+  const [code] = await once(child, 'close');
+  assert.equal(code, 0, out);
+  assert.match(out, /Wrote .*CLAUDE\.switchboard-brain\.md/); assert.doesNotMatch(out, /Removed|not installed: /);
+  assert.ok(fs.readFileSync(path.join(claude, 'CLAUDE.switchboard-brain.md'), 'utf8').includes('The operator is --undo.'));
+  assert.deepEqual(kept(), before);
+});
+
+test('without Codex, both say who reviews instead; with it, neither does', () => {
+  const says = /^Without Codex, code reviews and fact checks fall back to a fresh, read-only Claude Opus pass\.$/m;
+  const at = path.join(dir, 'codex-or-not'), copy = path.join(at, 'switchboard'), script = path.join(copy, 'scripts', 'setup.mjs');
+  for (const d of ['scripts', 'server']) fs.cpSync(path.join(REPO, d), path.join(copy, d), { recursive: true });
+  // Setup also looks in two system folders, whatever PATH says. Not in this copy, so a Codex of this computer's own is never seen.
+  const source = fs.readFileSync(script, 'utf8'), system = ", '/opt/homebrew/bin', '/usr/local/bin']";
+  assert.equal(source.split(system).length, 2, 'the system folders are where they were');
+  fs.writeFileSync(script, source.replace(system, ']'));
+  const run = (name: string, mode: string) => {
+    const r = spawnSync(process.execPath, [script, mode], { encoding: 'utf8', input: '', env: { HOME: path.join(at, name, 'home'), PATH: path.join(at, name, 'bin'), SB_LAUNCHER: 'detached' } });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  };
+  for (const name of ['without', 'with']) for (const d of ['home', 'bin']) fs.mkdirSync(path.join(at, name, d), { recursive: true });
+  const codex = path.join(at, 'with', 'bin', 'codex');
+  fs.writeFileSync(codex, `#!/bin/sh\necho codex "$@" >> '${ran}'\n`, { mode: 0o755 });
+  assert.match(run('without', '--check'), /^ +codex +not installed/m);
+  assert.ok(run('with', '--check').includes(codex));
+  for (const mode of ['--check', '--dry-run']) {
+    assert.match(run('without', mode), says, mode);
+    assert.doesNotMatch(run('with', mode), says, mode);
+  }
+  assert.equal(fs.existsSync(ran), false, 'no program was started');
+});
+
+test('a flag it does not know, or no terminal to ask in, stops it before anything', () => {
+  const before = disk();
+  assert.equal(setup('--chek').status, 2);
+  assert.equal(setup('--check', '--dry-run').status, 2);
+  const blind = setup();
+  assert.equal(blind.status, 1);
+  assert.match(blind.stderr, /needs a terminal/);
+  assert.deepEqual(disk(), before);
+  assert.equal(fs.existsSync(ran), false);
+});

@@ -6,6 +6,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { checkGeminiRules, writeGeminiRules } from '../server/gemini-rules.ts';
+import { loadDotenv } from '../server/dotenv.ts';
 
 const fail = (why) => { console.error(why); process.exit(1); };
 // Every argument is understood before the default is chosen, so a mistyped one never writes the real sheet by accident.
@@ -22,6 +23,7 @@ for (let i = 0; i < args.length; i++) {
     if (!given || given.startsWith('--')) fail('--out needs a file');
   } else fail(`${arg.startsWith('-') ? 'unknown option' : 'unexpected argument'}: ${arg}`);
 }
+loadDotenv(); // the same .env the server reads, so both mean the same sheet
 const out = given || process.env.SB_GEMINI_RULES || path.join(os.homedir(), '.config/switchboard/gemini-rules.md');
 
 if (check) {

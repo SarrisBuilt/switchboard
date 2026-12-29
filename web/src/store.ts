@@ -932,7 +932,7 @@ function notify(id: string, what: string) {
 export function askNotifications() {
   try { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission(); } catch { /* not supported */ }
 }
-export const openInTerminal = async (id: string) => !lockedOut('open a terminal') && action('terminal', id, 'Opened in a new Konsole tab.');
+export const openInTerminal = async (id: string) => !lockedOut('open a terminal') && action('terminal', id, 'Opened in a new terminal tab.');
 
 // ---------- alerts with the app closed (Web Push), per device ----------
 // The choice lives on the device: only "on" re-registers after a new sign-in, so a failed

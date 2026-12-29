@@ -4,6 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { bossName, voiceList } from './names.ts';
+import { loadDotenv } from './dotenv.ts';
+import { defaultRunDir, defaultTerminal } from './platform.ts';
+
+loadDotenv(); // before anything below, or any module after this one, reads a setting
 
 const env = process.env;
 const home = os.homedir();
@@ -85,7 +89,7 @@ export const config = {
   geminiVoice: (env.SB_GEMINI_VOICE_ID || '').trim(),
   voices: voiceList(env.SB_VOICES),
   dataDir: env.SB_DATA || path.join(home, '.local/share/switchboard'),
-  runDir: env.SB_RUN || path.join(env.XDG_RUNTIME_DIR || `/run/user/${uid}`, 'switchboard'),
+  runDir: env.SB_RUN || defaultRunDir(uid),
   unitPrefix: env.SB_UNIT_PREFIX || 'switchboard-s',
   idleReapMs: Number(env.SB_IDLE_MIN || 30) * 60_000,
   // How often idle stop and auto-compact are checked (a test instance shortens it).
@@ -96,8 +100,8 @@ export const config = {
   compactTokens: env.SB_COMPACT_TOKENS !== undefined && env.SB_COMPACT_TOKENS !== '' ? Number(env.SB_COMPACT_TOKENS) : 150_000,
   compactPct: env.SB_COMPACT_PCT !== undefined && env.SB_COMPACT_PCT !== '' ? Number(env.SB_COMPACT_PCT) : 60,
   compactQuietMs: (env.SB_COMPACT_QUIET_MIN !== undefined && env.SB_COMPACT_QUIET_MIN !== '' ? Number(env.SB_COMPACT_QUIET_MIN) : 10) * 60_000,
-  // "Open in terminal" runs: <terminal> --new-tab --workdir <cwd> -e bash -ic 'claude --resume <id> ...'
-  terminal: env.SB_TERMINAL || 'konsole',
+  // "Open in terminal" runs `claude --resume <id> ...` in this one (platform.ts launchTerminal has each one's flags).
+  terminal: env.SB_TERMINAL || defaultTerminal(),
   // Take over only sessions whose folder starts with this (a test instance sets it to its
   // scratch folder so it can never close the owner's real terminal sessions). Empty = any.
   takeoverScope: env.SB_TAKEOVER_SCOPE || '',

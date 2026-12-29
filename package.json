@@ -12,7 +12,8 @@
     "start": "node server/main.ts",
     "build": "node scripts/copy-webauthn.mjs && vite build",
     "dev:web": "vite",
-    "test": "node --test \"test/*.test.ts\"",
+    "setup": "node scripts/setup.mjs",
+    "test": "SB_NO_DOTENV=1 node --test \"test/*.test.ts\"",
     "test:brain": "node --test brain/fleet/tests/resolve-policy.test.mjs brain/tests/install.test.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },

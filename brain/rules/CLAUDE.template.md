@@ -69,6 +69,7 @@ Multi-agent analytical work is always a hierarchy that starts with an orchestrat
 4. **Triage, Verifier, and Reporter**:
    - Triage selects candidate findings that would ship, deduplicates, and ranks by leverage.
    - One adversarial **Verifier** (different model family from the specialists, highest reasoning effort) tries to refute each selected finding before it ships. Never run one verifier per lens over un-triaged noise.
+     - Availability exception: when Codex or another second-family reviewer is not installed or is unavailable, only the different-family requirement is waived. The pass itself still runs: a fresh, read-only Claude Opus session with zero shared chat history, the same highest effort, and the same rigor. When a second family is there, it is not waived.
    - **Reporter** composes the single final deliverable from the verified set and flags low-confidence items for the operator. Nothing ships without passing the reporter.
 
 ## Models and Stage Tuning
@@ -113,6 +114,8 @@ Automatic, without being asked (skip for one-liners, lookups, quick answers, and
 1. **Plan check:** for any task with more than a few steps, send the plan for an independent second opinion before starting and fold in what survives judgment.
 2. **Delegation:** send heavy analysis, large diff reviews, and bulk thinking passes to the second model (in the background for jobs over a few minutes) while the boss keeps orchestrating.
 3. **Review gate:** anything the operator will read or ship (code, document, analysis, plan) goes through an adversarial code or fact review before it reaches them. Fix what is right, drop what is not, and state in one line what was dropped and why.
+
+**When Codex (or your second model family) is not installed or unavailable:** its work goes to a separate, fresh, read-only Claude Opus pass; it is never skipped, and never done by the session that wrote the work. Start a new session with none of the writer's chat history, limit it to reading and searching, and give it only what it checks (the spec and the diff, the plan, or the exact final text and its source data). It edits nothing and ends with its findings; the boss rules on them. Take the model and effort from the resolver: plan checks, code reviews, and fact checks run on `stage verifier`; the thinking stages (strategist, specialist, triage) run on the `twin` that stage prints, their Claude fallback. If Claude Opus cannot run either, tell the operator in one line that the work was not reviewed. When Codex is back, it does this work again.
 
 **Disagreement:** the reviewer gets one rebuttal; then the boss rules on concrete evidence and states the discarded alternative in one line. Escalate to the operator only when the choice changes cost, scope, or an irreversible consequence, and then as one lettered decision card.
 

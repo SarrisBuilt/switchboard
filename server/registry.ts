@@ -5,6 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { config } from './config.ts';
+import { isAlive } from './platform.ts';
+export { isAlive, procStart } from './platform.ts';
 
 export type LiveRow = {
   pid: number | null;
@@ -21,21 +23,6 @@ export type LiveRow = {
 };
 
 const DIR = path.join(config.claudeDir, 'sessions');
-
-/** /proc/<pid>/stat field 22 (start time in clock ticks); guards against pid reuse. */
-export function procStart(pid: number): string | null {
-  try {
-    const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
-    return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] ?? null;
-  } catch {
-    return null;
-  }
-}
-
-export function isAlive(pid: number, start?: string | null): boolean {
-  try { process.kill(pid, 0); } catch (e: any) { if (e.code !== 'EPERM') return false; }
-  return !start || procStart(pid) === start;
-}
 
 export class Registry extends EventEmitter {
   rows: LiveRow[] = [];

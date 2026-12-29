@@ -245,7 +245,7 @@ async function shim(id: string, hello: object = {}) {
     texts: () => got.filter((m) => m.user).map((m) => JSON.parse(m.line).message.content[0].text) };
 }
 function hub(t: TestContext) {
-  fs.mkdirSync(config.runDir, { recursive: true });
+  fs.mkdirSync(config.runDir, { recursive: true, mode: 0o700 });
   const engine = new Engine(new Registry()), relaunched: string[] = [];
   engine.start = async (id) => { relaunched.push(id); throw new Error('relaunched'); }; // the real one starts a systemd unit
   t.after(async () => { for (const id of [...engine.runtimes.keys()]) await engine.stop(id); });

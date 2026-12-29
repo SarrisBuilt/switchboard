@@ -6,7 +6,7 @@ Switchboard is a private web front end for every Claude Code session on one comp
 
 ## 0. How to read this
 
-- **Reference implementation**: Node.js 24 running TypeScript directly, of which the core described here was about 4,700 lines (daemon 2,600, session shim 140, web app 1,800). Tested on Linux only (systemd user session, KDE Konsole).
+- **Reference implementation**: Node.js 24 running TypeScript directly, of which the core described here was about 4,700 lines (daemon 2,600, session shim 140, web app 1,800). Tested on Linux only (with a systemd user session and without).
 - **Sections 4 and 6 to 9 are the contract**: file formats, command lines, wire protocols and rules. Any language or stack that provides the capabilities in section 2 can implement them.
 - **Section 4 describes Claude Code's own behavior as observed on version 2.1.288.** It is not a documented guarantee. Run the probes in 4.9 against the installed version before building on it.
 - **This spec covers the core**: Claude sessions, the shim, delivery, sign-in and the base screen. What was built on it later (Gemini as a second boss, workers, the council, voice, filing, the health panel) is described in the README and at the top of each file that does it. Where the two differ, the code is right.
@@ -20,9 +20,9 @@ Switchboard is a private web front end for every Claude Code session on one comp
 | `<LAUNCH_DIR>` | Folder new sessions start in | `<HOME>` |
 | `<PORT>` | Local port | 3040 |
 | `<DATA_DIR>` | Switchboard's own database folder | `<HOME>/.local/share/switchboard` |
-| `<RUN_DIR>` | Sockets and exit records, mode 0700 | `$XDG_RUNTIME_DIR/switchboard` |
+| `<RUN_DIR>` | Sockets and exit records, mode 0700 | `$XDG_RUNTIME_DIR/switchboard`, else `sb-<uid>` in the temporary folder |
 | `<PUBLIC_ORIGIN>` | Optional public address, `https://<PUBLIC_HOST>` | unset (no public access) |
-| `<TERMINAL>` | Terminal emulator for "Open in terminal" | `konsole` |
+| `<TERMINAL>` | Terminal emulator for "Open in terminal" | `Terminal` on macOS, else the first installed of five (3) |
 
 ## 1. What it does
 
@@ -56,10 +56,10 @@ Each row is a capability. The reference choice is what the original uses; any su
 | Daemon runtime | One long-running process with: HTTP server, WebSocket server, child processes, local sockets, file watching, an embedded SQL database | Node.js 24 or later (runs `.ts` files directly; built-in `node:sqlite` and `node:test`) | Node 22 with a TypeScript runner and `better-sqlite3`; Bun; Deno; Python; Go (all untested) |
 | WebSocket server | Per-message handling, ping and pong, custom close codes, 64 MB messages (for images) | `ws` 8 | Any WebSocket library |
 | Embedded database | Transactions, WAL or equivalent | SQLite through `node:sqlite` | Any SQLite binding |
-| Detached process launcher | Start a named process that (a) is not a child of the daemon and survives its restart, (b) can be listed and inspected, (c) is cleaned up after exit | `systemd-run --user --collect --property=KillMode=process` (one transient unit per session) | `setsid` plus a pid file, tmux or screen, launchd on macOS, a container per session (all untested). `KillMode=process` also leaves a session's own background children alive when the session ends, as a terminal tab would; keep that property if you want parity |
+| Detached process launcher | Start a named process that (a) is not a child of the daemon and survives its restart, (b) can be listed and inspected, (c) is cleaned up after exit | `systemd-run --user --collect --property=KillMode=process` (one transient unit per session) | A process in a session of its own (`setsid`; the reference does this where there is no systemd). Untested: tmux or screen, launchd, a container per session. `KillMode=process` also leaves a session's own background children alive when the session ends, as a terminal tab would; keep that property if you want parity |
 | Local IPC | A private channel per session between daemon and shim | Unix domain sockets in `<RUN_DIR>` (mode 0700) | Named pipes; loopback TCP with a per-session secret |
-| Process identity check | Given a pid: is it alive, is it the same process as before (start time), does it belong to the owner, is it Claude | Linux `/proc/<pid>/stat` field 22, `/proc/<pid>/status` Uid, `/proc/<pid>/cmdline` | `ps -o lstart=,uid=,command= -p <pid>` on macOS and BSD; a process library |
-| Login environment | The environment variables a terminal tab would give Claude (PATH, tool managers, API keys) | `bash -lic 'env -0'`, cached 10 minutes | The owner's shell; a static environment file |
+| Process identity check | Given a pid: is it alive, is it the same process as before (start time), does it belong to the owner, is it Claude | Linux `/proc/<pid>/stat` field 22, `/proc/<pid>/status` Uid, `/proc/<pid>/cmdline` | `ps -o lstart= -p <pid>` and `ps -o uid= -o command= -p <pid>` on macOS and BSD (one `-o` per column: after a `=`, the rest is a heading); a process library |
+| Login environment | The environment variables a terminal tab would give Claude (PATH, tool managers, API keys) | The owner's login shell (`-lic`) running Node to print its environment as JSON, cached 10 minutes | The owner's shell; a static environment file |
 | File watching | Change events on two folders, with polling as a fallback | `fs.watch` plus a 3 second poll of the registry | inotify, FSEvents, pure polling |
 | Web UI | A single-page app served by the daemon; markdown rendering with sanitizing | React 19, Vite 8, Tailwind 4, `marked` 18, `dompurify` 3, a bundled monospace font | Any UI stack. Keep the sanitizer and the strict Content Security Policy (section 10.2) |
 
@@ -75,14 +75,14 @@ Each row is a capability. The reference choice is what the original uses; any su
 
 ### 2.3 Seams in the reference code
 
-If you start from the reference code, these are the only places tied to the original platform:
+The reference code runs on Linux (with or without systemd), WSL2 and macOS (not yet tried on a real Mac). What differs between them is in `server/platform.ts`; these are the seams for any other platform:
 
 | File | Platform assumption | Replace with |
 |---|---|---|
-| `server/engine.ts` (`launch`) | `systemd-run --user` | Your detached launcher |
-| `server/registry.ts`, `server/ownership.ts` | `/proc` for start time, owner, command line | Your process identity check |
-| `server/env.ts` | `bash -lic`, and a list of variables to drop | Your shell; keep the drop list (section 7.5) |
-| `server/ownership.ts` (`openInTerminal`) | Konsole's flags | Your terminal's command template |
+| `server/engine.ts` (`launch`), `server/platform.ts` | `systemd-run --user`, or a detached process | Your detached launcher |
+| `server/platform.ts` (`procStart`, `isOurClaude`) | `/proc`, or `ps`, for start time, owner, command line | Your process identity check |
+| `server/env.ts` | A POSIX login shell, and a list of variables to drop | Your shell; keep the drop list (section 7.5) |
+| `server/platform.ts` (`launchTerminal`) | The flags of five Linux terminals; Terminal and iTerm on macOS | Your terminal's command template |
 | `server/http.ts` (`gate`) | `cf-connecting-ip`, and a list of proxy headers that mark a request as not local | Your proxy's headers |
 | `server/config.ts` | Default paths under `<HOME>` | Already overridable through `SB_*` variables (section 3) |
 
@@ -103,7 +103,7 @@ All settings are environment variables so that a second instance can run beside 
 | `SB_RUN` | `$XDG_RUNTIME_DIR/switchboard` | Sockets, exit records, launch configs |
 | `SB_UNIT_PREFIX` | `switchboard-s` | Name prefix of session units |
 | `SB_IDLE_MIN` | 30 | Minutes before an idle session here is stopped |
-| `SB_TERMINAL` | `konsole` | Terminal for "Open in terminal" |
+| `SB_TERMINAL` | `Terminal` on macOS, else the first installed of `konsole`, `gnome-terminal`, `kitty`, `alacritty`, `xterm` | Terminal for "Open in terminal" |
 | `SB_TAKEOVER_SCOPE` | empty | If set, only sessions whose folder starts with this path can be taken over. A test instance sets it to its scratch folder so it can never close a real terminal session |
 | `SB_PUBLIC_ORIGIN` | empty | `https://<PUBLIC_HOST>`. Turns on public access and passkey sign-in. The passkey RP ID is its hostname; the cookie is `__Host-sb` when it is https |
 | `SB_FLEET_CMD` | empty | A command of the owner's that prints what their other agent systems and timed jobs did (section 11, Fleet). Run without a shell. Empty: no Fleet screen |

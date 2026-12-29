@@ -62,7 +62,7 @@ fs.writeFileSync(lockedMcp, JSON.stringify({ mcpServers: { hue: { command: 'hue'
 fs.writeFileSync(path.join(dir, 'rules.md'), 'RULES');
 // Set before the server modules load: they read the environment once.
 Object.assign(process.env, {
-  HOME: dir, PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, SB_DATA: path.join(dir, 'data'), SB_RUN: path.join(dir, 'run'), SB_PORT: String(port), SB_CWD: dir, SB_CLAUDE_DIR: path.join(dir, '.claude'),
+  HOME: dir, PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, SB_DATA: path.join(dir, 'data'), SB_RUN: path.join(dir, 'run'), SB_LAUNCHER: 'systemd', SB_PORT: String(port), SB_CWD: dir, SB_CLAUDE_DIR: path.join(dir, '.claude'),
   SB_CLAUDE_BIN: claude, SB_CLAUDE_ARGS: '', SB_GEMINI_BIN: agy, SB_GEMINI_MODEL: '', SB_GEMINI_RULES: path.join(dir, 'rules.md'), SB_ROUTER_CMD: '', SB_CONTEXT_CMD: '', SB_PUBLIC_ORIGIN: '',
   SB_LOCKED_MCP: lockedMcp, SB_LOCKED_ROUTINES: '/nonexistent',
 });
@@ -92,7 +92,7 @@ async function oldShim(busy: boolean) {
     c.write(`H${JSON.stringify({ id, pid: null, seq: 0, minSeq: 1, inFlight: busy ? 1 : 0, turn: busy, bgTasks: [], pending: [], providerFallback: true, shimVersion: 4 })}\n`);
     c.on('data', (d) => { if (String(d).includes('"eof"')) { eof = true; c.write(`X${JSON.stringify({ code: 0, signal: null })}\n`); server.close(); } });
   });
-  fs.mkdirSync(config.runDir, { recursive: true });
+  fs.mkdirSync(config.runDir, { recursive: true, mode: 0o700 });
   await new Promise<void>((r) => server.listen(path.join(config.runDir, `${id}.g1.sock`), r));
   return { id, eof: () => eof };
 }

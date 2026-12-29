@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { findOnPath } from '../server/platform.ts';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-inbox-'));
 process.env.SB_DATA = dir;
@@ -150,6 +152,31 @@ test('WhatsApp goes through the sender; refusals and unknowns are told apart', a
   assert.deepEqual([gone.outcome, gone.why], ['refused', 'That number is not on WhatsApp.']);
   const slow = await inbox.send('whatsapp', '+15559999999', 'hello');
   assert.equal(slow.outcome, 'unknown');
+});
+
+test('WhatsApp waits for a sender that holds the lock with flock, as versions before did', { skip: !findOnPath('flock') && 'no flock here' }, async (t) => {
+  phoneWith([mom]);
+  await inbox.contacts('mom');
+  const holder = spawn('flock', ['-w', '60', path.join(dir, 'lock'), 'sh', '-c', 'echo held; exec cat'], { stdio: ['pipe', 'pipe', 'inherit'] });
+  t.after(() => void holder.kill('SIGKILL'));
+  await new Promise((r) => holder.stdout.once('data', r));
+  const sent = inbox.send('whatsapp', mom.number, 'after the old one');
+  await new Promise((r) => setTimeout(r, 700));
+  assert.doesNotMatch(waLog(), /after the old one/);
+  holder.stdin.end();
+  assert.equal((await sent).outcome, 'handed');
+  assert.match(waLog(), /after the old one/);
+});
+
+test('WhatsApp: when the lock cannot be put in the sender\'s name, nothing is sent, and it says so', async (t) => {
+  phoneWith([mom]);
+  await inbox.contacts('mom');
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => { if (String(to).endsWith('.owner')) throw new Error('disk full'); rename(from, to); });
+  const r = await inbox.send('whatsapp', mom.number, 'never handed over');
+  assert.deepEqual([r.outcome, /not started.*disk full/.test(r.why!)], ['refused', true]);
+  assert.doesNotMatch(waLog(), /never handed over/);
+  assert.equal(fs.existsSync(path.join(dir, 'lock.owner')), false, 'and the lock is free again');
 });
 
 test('the daily cap stops a runaway loop, and is kept on disk', async () => {

@@ -39,7 +39,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
   const t = setInterval(() => { if (fs.existsSync(held)) { clearInterval(t); answer(); } }, 5); });`);
 fs.writeFileSync(path.join(dir, 'locked-mcp.json'), JSON.stringify({ mcpServers: { hue: { command: 'hue' } } }));
 // Set before the server modules load: they read the environment once.
-Object.assign(process.env, { HOME: dir, PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, SB_DATA: path.join(dir, 'data'), SB_RUN: path.join(dir, 'run'), SB_PORT: String(port), SB_CWD: dir, SB_CLAUDE_DIR: path.join(dir, '.claude'),
+Object.assign(process.env, { HOME: dir, PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, SB_DATA: path.join(dir, 'data'), SB_RUN: path.join(dir, 'run'), SB_LAUNCHER: 'systemd', SB_PORT: String(port), SB_CWD: dir, SB_CLAUDE_DIR: path.join(dir, '.claude'),
   SB_CLAUDE_BIN: claude, SB_CLAUDE_ARGS: '', SB_GEMINI_BIN: path.join(dir, 'no-agy'), SB_GEMINI_RULES: path.join(dir, 'rules.md'), SB_ROUTER_CMD: '', SB_CONTEXT_CMD: '', SB_PUBLIC_ORIGIN: ORIGIN,
   SB_LOCKED_MCP: path.join(dir, 'locked-mcp.json'), SB_LOCKED_ROUTINES: '/nonexistent', SB_SWEAR_FILE: path.join(dir, 'swear') });
 const { config } = await import('../server/config.ts');
