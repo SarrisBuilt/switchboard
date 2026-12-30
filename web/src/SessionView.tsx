@@ -8,6 +8,7 @@ import {
 import { Conversation } from './Conversation';
 import { drawerSend, tucked, crewActive, crewFlags, olderPolicy, type CrewFlag } from './drawer';
 import { ProblemCard } from './Health';
+import { GuideCard } from './Guide';
 import { Icon, Emblem, GroupTag, BossTag, CrewTag, bossOf, isVoiceGroup, StateWord, StatusDot, statusLabel, isTouch, fileSize, useNow, Modal, PromptModal, useShutOnLock } from './ui';
 import { shouldShutOnLock } from './lock-guard';
 import { called, fullNameOf, nameOf, type Boss } from './called';
@@ -274,7 +275,7 @@ function HomeRow({ s, summary, crew }: { s: Session; summary?: string | null; cr
   );
 }
 
-/** Nothing open (wide screens only): what needs the owner, what is wrong and what is running (each only when there is any), a way to start, the shortcuts. */
+/** Nothing open (wide screens only): what needs the owner, what is wrong and what is running (each only when there is any), a way to start, where the files live, the shortcuts. */
 function Empty() {
   const phoneLocked = useStore((s) => s.phoneLocked);
   const health = useStore((s) => s.health);
@@ -314,6 +315,7 @@ function Empty() {
         <button onClick={() => { setNewDraft({ name: '', groupId: null }); select('new'); }} className="bright flex items-center gap-1 rounded-xl px-3.5 py-2 text-xs font-bold">
           <Icon name="plus" size={13} /> New session
         </button>
+        <GuideCard />
         <div>
           <h2 className="mb-1.5 text-xs font-bold tracking-wide text-mute uppercase">Shortcuts</h2>
           <dl className="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-1.5 text-xs">

@@ -420,15 +420,15 @@ test('socket: the locked phone', async (t) => {
     const of = (x: typeof p) => x.heard.filter((m) => m.id === work).map((m) => m.t);
     assert.deepEqual(of(p), ['session', 'turn', 'notice', 'items', 'reset', 'overlay', 'accepted', 'interactions', 'bg']);
     assert.deepEqual(of(free), ['session', 'turn', 'notice'], 'a page that has another chat open hears only the outline');
-    assert.ok(!p.heard.some((m) => m.t === 'health' || m.t === 'policy'));
+    assert.ok(!p.heard.some((m) => m.t === 'health' || m.t === 'policy' || m.t === 'guide'));
 
     p.heard.length = 0;
     await p.ask({ t: 'lock', on: true });
     assert.equal(p.heard.length, 0, 'still locked: nothing');
     await p.ask({ t: 'lock', on: false });
-    assert.deepEqual(p.heard.map((m) => m.t), ['lock', 'policy', 'sessions', 'health']);
+    assert.deepEqual(p.heard.map((m) => m.t), ['lock', 'policy', 'guide', 'sessions', 'health']);
     await p.ask({ t: 'lock', on: false });
-    assert.equal(p.heard.length, 4, 'only when it was locked');
+    assert.equal(p.heard.length, 5, 'only when it was locked');
   });
 
   await t.test('is told every chat from the first word when it connects locked, but no health and no limits', async () => {

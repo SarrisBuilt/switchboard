@@ -8,6 +8,7 @@ import { DEFAULT_NAMES, fullNameOf, nameOf, setNames } from './called';
 import { updateBuildFor } from './reload';
 import { createLockGuard, nextLockState, phoneLockFrom, reconcileServerLock } from './lock-guard';
 import type { DeliveryIssue, HealthSnapshot } from './health-view';
+import { applyGuideMessage, type GuidePaths } from './guide';
 
 export type Item = {
   key: string; k: 'user' | 'text' | 'think' | 'tool' | 'note'; at: number;
@@ -112,6 +113,7 @@ export type Usage = {
 export type Device = { id: string; name: string | null; createdAt: number; lastUsedAt: number | null; activeSessions: number; lastSeenAt: number | null };
 
 export type { HealthState, HealthItem, DeliveryIssue, HealthProblem, HealthSnapshot } from './health-view';
+export type { GuidePaths } from './guide';
 
 /** What every worker is held to (server/worker-policy.ts). */
 export type WorkerPolicyInfo = { version: number; tools: string[]; mcpServers: number };
@@ -172,6 +174,8 @@ type State = {
   passcodePrompt: PasscodePrompt | null; // a chat asked for the passcode, to go on with what they asked of it
   lockGen: number; // how many times the phone has locked or unlocked: what was asked for in an earlier one is not shown
   workerPolicy: WorkerPolicyInfo | null; // null = not told yet, or the phone is locked
+  guide: GuidePaths | null; // where the owner's files live; null = not told yet, or the phone is locked
+  defaultCwd: string; // where new chats start; '' the same
   // The master switch: who runs every chat made from now on. The whole screen takes that boss's look.
   boss: 'claude' | 'gemini';
   // What each boss is called (the server's setting). App.tsx watches it; everything else asks called.ts.
@@ -199,7 +203,7 @@ let state: State = {
   drafts: {}, outbox: {}, newId: crypto.randomUUID(),
   phoneLocked: !!(window as unknown as { SwitchboardPhone?: unknown }).SwitchboardPhone,
   voiceUntil: null, voicePasscodeConfigured: false, passcodePrompt: null,
-  lockGen: 0, workerPolicy: null,
+  lockGen: 0, workerPolicy: null, guide: null, defaultCwd: '',
   boss: 'claude', names: DEFAULT_NAMES, setups: [], gemini: GEMINI_FALLBACK, updateBuild: null,
 };
 const listeners = new Set<() => void>();
@@ -345,12 +349,12 @@ let deviceLocked = !!phone;
 let lockAsks = 0;
 function tellLock() {
   lockAsks++;
-  void request({ t: 'lock', on: deviceLocked }).then(() => { lockAsks--; }); // unlocked, the server answers with what it kept back ('lock', 'policy', 'sessions', 'health')
+  void request({ t: 'lock', on: deviceLocked }).then(() => { lockAsks--; }); // unlocked, the server answers with what it kept back ('lock', 'policy', 'guide', 'sessions', 'health')
 }
 /** Shared lock transition for both the native phone bridge and server-pushed lock updates to sibling pages of the same sign-in. The open chat stays open. */
 function applyPhoneLock(locked: boolean, notifyServer: boolean, voiceUntil: number | null = null) {
   const next = nextLockState({ locked: state.phoneLocked, gen: state.lockGen }, locked);
-  set({ phoneLocked: next.locked, lockGen: next.gen, voiceUntil: locked ? null : voiceUntil, ...(locked ? { health: null, workerPolicy: null } : {}) });
+  set({ phoneLocked: next.locked, lockGen: next.gen, voiceUntil: locked ? null : voiceUntil, ...(locked ? { health: null, workerPolicy: null, guide: null, defaultCwd: '' } : {}) });
   if (locked) { rulesGuard.abortAll(); closeDrawer(); if (isShutPage(state.current)) routeFromHash(); }
   if (notifyServer) tellLock();
   // A link followed while the page still took the phone for locked (it starts that way) attaches its background now.
@@ -396,7 +400,7 @@ function onMessage(m: any) {
       // A browser page that disconnected before a sibling locked learns the sign-in's authoritative lock state on reconnect.
       if (!phone && typeof m.locked === 'boolean') applyPhoneLock(m.locked, false, m.voiceUntil ?? null);
       // The phone app's page connects as locked (connect): unlocked, its health, workers' limits and a list again are right behind this.
-      set({ loaded: true, voicePasscodeConfigured: m.voicePasscode === true, passcodePrompt: m.passcodePrompt ?? null, sessions: byId(m.sessions), health: state.phoneLocked ? null : (m.health ?? null), workerPolicy: state.phoneLocked ? null : (m.workerPolicy ?? null), groups: m.groups, rate: m.rate, via: m.via ?? 'local', publicOrigin: m.publicOrigin ?? '', pushKey: m.pushKey ?? '', compact: { ...NO_RULE, ...(m.compact ?? {}) }, router: !!m.router, boss: m.boss === 'gemini' ? 'gemini' : 'claude', names: n, setups: Array.isArray(m.setups) ? m.setups : [], gemini: Array.isArray(m.gemini) && m.gemini.length ? m.gemini : GEMINI_FALLBACK });
+      set({ loaded: true, voicePasscodeConfigured: m.voicePasscode === true, passcodePrompt: m.passcodePrompt ?? null, sessions: byId(m.sessions), health: state.phoneLocked ? null : (m.health ?? null), workerPolicy: state.phoneLocked ? null : (m.workerPolicy ?? null), guide: state.phoneLocked ? null : (m.guide ?? null), defaultCwd: state.phoneLocked ? '' : (typeof m.defaultCwd === 'string' ? m.defaultCwd : ''), groups: m.groups, rate: m.rate, via: m.via ?? 'local', publicOrigin: m.publicOrigin ?? '', pushKey: m.pushKey ?? '', compact: { ...NO_RULE, ...(m.compact ?? {}) }, router: !!m.router, boss: m.boss === 'gemini' ? 'gemini' : 'claude', names: n, setups: Array.isArray(m.setups) ? m.setups : [], gemini: Array.isArray(m.gemini) && m.gemini.length ? m.gemini : GEMINI_FALLBACK });
       if (!phone) restoreDrawer(); // there it comes back with that list
       void syncAlerts();
       void loadFleet();
@@ -436,6 +440,7 @@ function onMessage(m: any) {
     case 'rate': set({ rate: m.rate }); return;
     case 'health': set({ health: state.phoneLocked ? null : (m.health ?? null) }); return;
     case 'policy': set({ workerPolicy: state.phoneLocked ? null : (m.workerPolicy ?? null) }); return;
+    case 'guide': { const next = applyGuideMessage(state, m); if (next) set(next); return; }
     case 'notice':
       toast(`${state.sessions[m.id]?.title ? `${state.sessions[m.id].title}: ` : ''}${m.text}`, { level: m.level === 'error' ? 'error' : 'info' });
       return;

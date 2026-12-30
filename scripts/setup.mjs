@@ -54,6 +54,7 @@ if (!nodeOk) {
 }
 const { findOnPath, resolveLauncher } = await import('../server/platform.ts');
 const { DOTENV_FILE, mergeDotenv, parseDotenv, writeDotenv } = await import('../server/dotenv.ts');
+const { resolveGuidePaths } = await import('../server/guide.ts');
 
 const pathDirs = (process.env.PATH ?? '').split(path.delimiter);
 const placed = [path.join(HOME, '.local/bin'), path.join(HOME, '.npm-global/bin'), '/opt/homebrew/bin', '/usr/local/bin']; // where the installers put things, on PATH or not
@@ -167,6 +168,26 @@ async function install(t) {
   return false;
 }
 
+/** Where the owner's files are now that setup is through. `activeResolver`: the one just linked, should .env not have it. */
+function filesCheatSheet(activeResolver) {
+  const g = resolveGuidePaths({
+    repoRoot: ROOT, claudeMd: OWN_RULES, geminiRules: rulesFile(), policyResolver: setting('SB_POLICY_RESOLVER') || activeResolver || '',
+    dataDir: setting('SB_DATA') || path.join(HOME, '.local/share/switchboard'), workerModel: setting('SB_WORKER_MODEL') || 'opus', workerEffort: setting('SB_WORKER_EFFORT') || 'high',
+  });
+  const { claudeMd, geminiRules, constitution, modelPolicy } = g;
+  const line = (label, text, ...notes) => [`  ${label.padEnd(20)}${text}`, ...notes.filter(Boolean).map((n) => `  ${''.padEnd(20)}${n}`)].join('\n');
+  return ['Where your files and knowledge live\n',
+    line('Standing rules', `${claudeMd.path} (${{ active: 'active', staged: 'written, not active', missing: 'not created yet' }[claudeMd.status]})`, claudeMd.stagedPath && `Written to ${claudeMd.stagedPath}`),
+    line('Gemini rule sheet', `${geminiRules.path} (${geminiRules.status === 'active' ? 'active' : 'not created yet'})`, 'After changing your rules: node scripts/gemini-rules.mjs'),
+    line('Knowledge triggers', `${constitution.path} (${{ active: 'active', bundled: 'bundled, not imported by your CLAUDE.md yet', missing: 'not found' }[constitution.status]})`,
+      'Keep private playbooks outside this clone, and give each one a row with its absolute path in Section 8.'),
+    line('Model policy', modelPolicy.status === 'custom_resolver' ? `${modelPolicy.resolver} (custom resolver, which manages the policy file)`
+      : modelPolicy.status === 'missing' ? (modelPolicy.resolver ? `${modelPolicy.resolver} (resolver not found, so no new worker can start)` : 'none')
+        : `${modelPolicy.path} (${modelPolicy.status === 'active' ? 'active' : 'bundled, not linked'})`, modelPolicy.fallback && `Workers run on ${modelPolicy.fallback}`),
+    line('Switchboard data', g.dataDir.path),
+    line('Full guide', `${g.docsPath.path}${g.docsPath.exists ? '' : ' (not found)'}`)].join('\n');
+}
+
 function service() {
   const node = fs.realpathSync(process.execPath), main = path.join(ROOT, 'server', 'main.ts');
   if (process.platform === 'darwin') {
@@ -271,4 +292,4 @@ if (!ready) { console.log('\nThe page is not built. When you are ready: npm ci &
 
 const port = setting('SB_PORT') || '3040';
 heading('Done');
-console.log(`Start it:   npm start\nThen open:  http://localhost:${port}/\n\n${service()}`);
+console.log(`Start it:   npm start\nThen open:  http://localhost:${port}/\n\n${filesCheatSheet(resolver)}\n\n${service()}`);

@@ -41,12 +41,20 @@ import * as voice from './voice.ts';
 import * as afterspeech from './afterspeech.ts';
 import * as crew from './crew.ts';
 import { Effects, Later } from './effects.ts';
-import { previewGeminiRules, type RulesPreview } from './gemini-rules.ts';
+import { defaultRulesSources, previewGeminiRules, type RulesPreview } from './gemini-rules.ts';
+import { resolveGuidePaths } from './guide.ts';
 import { WORKER_POLICY, WORKER_TOOLS } from './worker-policy.ts';
 import { HealthBoard, CrashTracker, buildHealthSnapshot, healthSignature, nextHealthExpiry, type HealthEntry, type HealthSnapshot } from './health.ts';
 import * as watch from './watch.ts';
 import { VoiceElevation, clearPasscode, lockedUntil, passcodeRev, setPasscode, status as passcodeStatus, verifyPasscode } from './voice-passcode.ts';
 import { Readable } from 'node:stream';
+
+/** Where the owner's files live, as they stand now. Paths of this computer: never for a locked phone. */
+const currentGuide = () => resolveGuidePaths({
+  repoRoot: path.resolve(import.meta.dirname, '..'), claudeMd: defaultRulesSources().claudeMd, geminiRules: config.geminiRules, policyResolver: config.policyResolver,
+  dataDir: config.dataDir, workerModel: config.workerModel, workerEffort: config.workerEffort,
+});
+const guideMessage = () => ({ t: 'guide', guide: currentGuide(), defaultCwd: config.defaultCwd });
 
 type Via = 'local' | 'public' | 'tailnet';
 type Gate = { ok: true; origin: string; via: Via; ip: string } | { ok: false; code: number; why: string };
@@ -382,7 +390,7 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
   };
   /** Is this sign-in held to a locked phone's limits? Its page says so on its socket; its other requests carry only the sign-in. */
   const isLockedAuth = (id: string | undefined) => !!id && lockedAuth.has(id) && !elevation.isActive(id);
-  /** Tells these pages how they stand now, where that changed. One that locks is told so at once; one that was locked gets the unlock, the workers' limits, the list and the health as they are now. */
+  /** Tells these pages how they stand now, where that changed. One that locks is told so at once; one that was locked gets the unlock, the workers' limits, the guide, the list and the health as they are now. */
   const syncPages = (pages: Client[]) => {
     const opened: Client[] = [];
     for (const x of pages) {
@@ -395,9 +403,10 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
       if (was && !on) opened.push(x);
     }
     if (!opened.length) return;
-    const sessions = remember(catalog.list());
+    const sessions = remember(catalog.list()), guide = JSON.stringify(guideMessage());
     for (const x of opened) {
       x.ws.send(JSON.stringify({ t: 'policy', workerPolicy: SANDBOX }));
+      x.ws.send(guide);
       x.ws.send(JSON.stringify({ t: 'sessions', sessions }));
       x.ws.send(JSON.stringify({ t: 'health', health: healthFor(x) }));
     }
@@ -994,7 +1003,7 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
     ws.on('pong', () => { c.alive = true; });
     ws.on('close', () => { clients.delete(c); inbox.gone(c); watch.dropAll(c, catalog); });
     const list = remember(catalog.list());
-    ws.send(JSON.stringify({ t: 'hello', locked: clientLocked(c), voicePasscode: passcodeStatus().configured, voiceUntil: c.voiceUntil, passcodePrompt: c.auth ? publicPrompt(pendingPrompts.get(c.auth.id)) : null, health: clientLocked(c) ? null : healthFor(c), workerPolicy: clientLocked(c) ? null : SANDBOX, sessions: list, groups: groupList(), rate: engine.rate, defaultCwd: config.defaultCwd, via, publicOrigin: config.publicOrigin, pushKey: push.publicKey, compact: { pct: config.compactPct, tokens: config.compactTokens, quietMin: config.compactQuietMs / 60_000 }, router: config.routerCmd.length > 0, boss: boss(), names: { claude: config.claudeName, gemini: config.geminiName, heard: { claude: config.claudeHeard, gemini: config.geminiHeard } }, setups: crew.setups.list(), gemini: crew.gemini.families(), build: currentBuild }));
+    ws.send(JSON.stringify({ t: 'hello', locked: clientLocked(c), voicePasscode: passcodeStatus().configured, voiceUntil: c.voiceUntil, passcodePrompt: c.auth ? publicPrompt(pendingPrompts.get(c.auth.id)) : null, health: clientLocked(c) ? null : healthFor(c), workerPolicy: clientLocked(c) ? null : SANDBOX, sessions: list, groups: groupList(), rate: engine.rate, defaultCwd: clientLocked(c) ? '' : config.defaultCwd, guide: clientLocked(c) ? null : currentGuide(), via, publicOrigin: config.publicOrigin, pushKey: push.publicKey, compact: { pct: config.compactPct, tokens: config.compactTokens, quietMin: config.compactQuietMs / 60_000 }, router: config.routerCmd.length > 0, boss: boss(), names: { claude: config.claudeName, gemini: config.geminiName, heard: { claude: config.claudeHeard, gemini: config.geminiHeard } }, setups: crew.setups.list(), gemini: crew.gemini.families(), build: currentBuild }));
     ws.on('message', async (data) => {
       if (closing) return; // unanswered: the page asks again, under the same ids, once it is back
       // A signed-in socket is only as good as its session, checked on every command.
@@ -1708,8 +1717,11 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
       if (clientLocked(c)) throw new UserError('Unlock your phone to manage system health.');
       if (m.t === 'healthRefreshRules') {
         if (!rules.refreshRules) throw new UserError('Gemini rules refresh is not configured on this server.');
-        try { return { ...(await rules.refreshRules()) }; }
-        catch (e) { throw e instanceof UserError ? e : new UserError(`Gemini rules were not refreshed: ${(e as Error).message}`); }
+        try {
+          const done = await rules.refreshRules();
+          broadcast(guideMessage(), (x) => !clientLocked(x)); // the sheet is there now, whatever the guide said
+          return { ...done };
+        } catch (e) { throw e instanceof UserError ? e : new UserError(`Gemini rules were not refreshed: ${(e as Error).message}`); }
         finally { scheduleHealth(); }
       }
       const named = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 120;

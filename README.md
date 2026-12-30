@@ -1,15 +1,29 @@
 # Switchboard
 
-One front end for every Claude Code session on this computer: names, groups, live status,
-chat, and moving a session between a terminal tab and here. New chats can be run by Claude or by
-Gemini, chosen with one switch.
+A free, MIT-licensed multi-agent chat harness for Claude Code and Gemini: names, groups, live
+status, isolated coding workers, cross-family reviews, and moving a session between a terminal
+tab and here. New chats can be run by Claude or by Gemini, chosen with one switch.
+
+Built to handle complex multi-agent workloads while giving newcomers an approachable way to dip
+into real harness orchestration. Rather than paying around $200/mo for one provider's top tier,
+you can stack entry-level subscriptions across Claude, Gemini, and ChatGPT/Codex (often around
+$60 to $80/mo combined, depending on current provider pricing and workload), route routine prompts
+to lighter tiers, split heavy work across providers, and roll over to Codex automatically when a
+Claude limit window fills.
+
+**New here?** Start with [docs/getting-started.md](docs/getting-started.md) for a plain map of
+where every file lives, how to connect your own private knowledge files (playbooks), and how to
+tune Switchboard for entry-level plans.
 
 What sets it apart:
 
 - **Two bosses, one list.** Every chat is run by Claude or Gemini and keeps its boss. Show one boss's chats
   with **Show: All | Gemini | Claude**, in whatever names you gave them.
-- **Auto-pick for both.** A small judge rates each message; Claude chats get a model and effort, Gemini chats
-  a thinking level.
+- **Auto-pick for both.** An optional lightweight judge rates each message; Claude chats step down to a fitted
+  model and effort, Gemini chats pick a thinking level.
+- **Multi-provider checks and fallback.** Claude coding workers run beside Gemini chats, Codex (or a fresh
+  read-only Claude Opus pass) reviews work independently, a 3-seat council advises on hard calls, and Claude
+  quota limits automatically continue on Codex.
 - **Tap-to-answer decisions.** A reply that ends in lettered options gets a button for each.
 - **Voice that knows when to stop.** Talk, be read to, leave with "I'm done", and open a locked phone for a few
   minutes with a spoken passcode.
@@ -138,7 +152,7 @@ constitution, and the resolver that reads the model policy. It holds no client d
 yours stay in a private place of your own. Nothing in it is used until you do the steps below: without them
 Switchboard still starts, Claude runs with its default behavior, and the Gemini sheet holds only `gemini/boss.md`
 and `gemini/tools.md`. `npm run setup` offers step 1 and the workers' line of step 3 (`SB_POLICY_RESOLVER`), and does
-step 2 when Gemini's tool is installed. `brain/README.md` has the details.
+step 2 when Gemini's tool is installed. See [docs/getting-started.md](docs/getting-started.md) for the full file map and how to wire your own private knowledge playbooks, and `brain/README.md` for installer and verifier details.
 
 **1. Standing rules.** Both bosses work from `~/.claude/CLAUDE.md`. This backs yours up and writes the new
 rules beside it, as `~/.claude/CLAUDE.switchboard-brain.md`; it also adds three engineering rules to

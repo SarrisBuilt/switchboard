@@ -30,6 +30,7 @@ test('--check and --dry-run end well and change nothing on disk', () => {
   const dry = setup('--dry-run');
   assert.equal(dry.status, 0, dry.stderr);
   assert.match(dry.stdout, /Nothing was changed/);
+  assert.doesNotMatch(check.stdout + dry.stdout, /Where your files and knowledge live/, 'that is for the end of a real run');
   assert.match(dry.stdout, /Claude Code: already installed/);
   assert.ok(dry.stdout.includes(`Model policy: offer to link ${root}/brain/fleet/lib/resolve-policy.mjs`));
   assert.match(dry.stdout, /Standing rules: offer to run: node brain\/install\.mjs/);
@@ -98,6 +99,14 @@ test('a name is only ever a name: --undo as the answer writes the rules and take
   assert.match(out, /Wrote .*CLAUDE\.switchboard-brain\.md/); assert.doesNotMatch(out, /Removed|not installed: /);
   assert.ok(fs.readFileSync(path.join(claude, 'CLAUDE.switchboard-brain.md'), 'utf8').includes('The operator is --undo.'));
   assert.deepEqual(kept(), before);
+  // It ends with where everything is, before how to keep it running.
+  const sheet = out.slice(out.indexOf('Where your files and knowledge live'), out.search(/There is no systemd user session|To keep it running/));
+  assert.ok(out.indexOf('\nDone\n') < out.indexOf(sheet) && sheet.startsWith('Where your files'), out);
+  for (const [label, says] of [['Standing rules', `${claude}/CLAUDE.md (written, not active)`], ['', `Written to ${claude}/CLAUDE.switchboard-brain.md`],
+    ['Gemini rule sheet', `${own}/.config/switchboard/gemini-rules.md (`], ['', 'After changing your rules: node scripts/gemini-rules.mjs'],
+    ['Knowledge triggers', `${copy}/brain/fleet/constitution.md (bundled, not imported by your CLAUDE.md yet)`], ['Model policy', `${copy}/brain/fleet/model-policy.json (bundled, not linked)`], ['', 'Workers run on opus (high)'],
+    ['Switchboard data', `${own}/.local/share/switchboard`], ['Full guide', `${copy}/docs/getting-started.md`]]) assert.ok(sheet.includes(`  ${label.padEnd(20)}${says}`), `${label}: ${says}\n${sheet}`);
+  assert.match(sheet, /outside this clone, .*absolute path in Section 8/);
 });
 
 test('without Codex, both say who reviews instead; with it, neither does', () => {

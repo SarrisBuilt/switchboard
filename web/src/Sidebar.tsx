@@ -13,6 +13,7 @@ import { Menu, type MenuItem } from './Menu';
 import { DevicesPanel } from './Devices';
 import { UsagePanel } from './Usage';
 import { HealthStrip, HealthPanel } from './Health';
+import { GuideModal } from './Guide';
 import { planWindows } from './limits';
 import { failures, open, waitingTotal } from './tape';
 import { tree } from './tree';
@@ -53,9 +54,10 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
   const [devices, setDevices] = useState(false);
   const [usage, setUsage] = useState(false);
   const [healthOpen, setHealthOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
   const [ask, setAsk] = useState<Ask | null>(null);
   // What a locked phone may not do from here is out of sight below; a panel of it that is open closes.
-  useEffect(() => { if (locked) { setDevices(false); setHealthOpen(false); setAsk(null); setAddingGroup(false); } }, [locked]);
+  useEffect(() => { if (locked) { setDevices(false); setHealthOpen(false); setGuideOpen(false); setAsk(null); setAddingGroup(false); } }, [locked]);
   const askGroup = (sid: string) => setAsk({ what: 'newGroup', sid });
   const [recentShown, setRecentShown] = useState(RECENT_STEP);
   const [timelineShown, setTimelineShown] = useState(TIMELINE_STEP);
@@ -184,6 +186,7 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
       {devices && !locked && <DevicesPanel onClose={() => setDevices(false)} />}
       {usage && <UsagePanel onClose={() => setUsage(false)} />}
       {healthOpen && !locked && <HealthPanel onClose={() => setHealthOpen(false)} />}
+      {guideOpen && !locked && <GuideModal onClose={() => setGuideOpen(false)} />}
       {!locked && ask?.what === 'rename' && (
         <PromptModal title="Rename group" label="Group name" initialValue={ask.group.name} submitLabel="Rename" maxLength={60} onSubmit={async (name) => { await renameGroup(ask.group.id, name); }} onClose={() => setAsk(null)} />
       )}
@@ -350,7 +353,15 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
         )}
       </nav>
       <div className="safe-b border-t border-line">
-        {!locked && <HealthStrip onOpen={() => setHealthOpen(true)} />}
+        {!locked && (
+          <div className="flex">
+            {/* The strip shortens to make room, so the two keep to one line on the narrowest phone. */}
+            <div className="min-w-0 flex-1"><HealthStrip onOpen={() => setHealthOpen(true)} /></div>
+            <button onClick={() => setGuideOpen(true)} className="flex shrink-0 items-center gap-1 border-b border-l border-line px-3 py-1.5 text-[11px] text-mute hover:bg-sunk hover:text-ink" title="Where your rules, knowledge and data live">
+              <Icon name="file" size={12} /> Guide
+            </button>
+          </div>
+        )}
         {/* A window and its number never part ways when the line wraps. */}
         <button onClick={() => setUsage(true)} className="flex w-full flex-wrap gap-x-3 gap-y-1 px-3 py-1.5 text-left text-[11px] text-mute hover:bg-sunk hover:text-ink" title="Open usage: reset times, by model, other tools">
           {plan.length ? <span>Claude used:</span> : 'Usage'}
