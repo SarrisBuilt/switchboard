@@ -15,7 +15,7 @@ Paths on this page are relative to this folder, `brain/`, unless they start with
 | `install.mjs` | Puts the rules in place without touching yours, and takes back what it added |
 | `rules/CLAUDE.template.md` | Standing rules for `~/.claude/CLAUDE.md`: bottom-line-first reporting, decision cards, the agent hierarchy, plan check and review gate, council, plain writing, safe edits, undo, untrusted data. Imports the constitution |
 | `rules/DUAL-BOSS-OVERLAY.template.md` | Role split for a harness other than Switchboard, where a non-Claude boss leads and Claude writes code only |
-| `rules/lean-code.md`, `rules/db-tables.md`, `rules/concurrency-locks.md` | Path-scoped engineering rules: minimal code, Postgres tables built for their reads, and locks, leases and shared queues that hold under real concurrency |
+| `rules/lean-code.md`, `rules/db-tables.md`, `rules/concurrency-locks.md`, `rules/ai-providers.md` | Engineering rules: minimal code, Postgres tables built for their reads, locks/leases/shared queues that hold under real concurrency, and provider-agnostic app AI rules (subscriptions + BYOK API keys, model choice, fail-closed CLI isolation) |
 | `guardrails/OPERATING-GUARDRAILS.md` | Operating lessons: reporting, agent cost, evidence, databases, testing, safety |
 | `guardrails/CLAIM-CHECK-PATTERN.md` | An independent fact check before a document goes out, with a verifier prompt |
 | `fleet/constitution.md` | Layer 0: the short rule set every agent loads |
@@ -36,7 +36,7 @@ Needs Node 22 or later (Switchboard needs 24). Keep Switchboard at a path with n
 node /absolute/path/to/switchboard/brain/install.mjs "Your Name"
 ```
 
-It backs up your `~/.claude/CLAUDE.md`, writes the filled-in template beside it as `~/.claude/CLAUDE.switchboard-brain.md`, and copies `lean-code.md`, `db-tables.md` and `concurrency-locks.md` to `~/.claude/rules/`. A rule file you already have is left alone; the ones it adds are listed, each with its checksum, in `~/.claude/switchboard-brain.added`. If that list cannot be written, the new rule files are taken back.
+It backs up your `~/.claude/CLAUDE.md`, writes the filled-in template beside it as `~/.claude/CLAUDE.switchboard-brain.md`, and copies `lean-code.md`, `db-tables.md`, `concurrency-locks.md` and `ai-providers.md` to `~/.claude/rules/`. A rule file you already have is left alone; the ones it adds are listed, each with its checksum, in `~/.claude/switchboard-brain.added`. If that list cannot be written, the new rule files are taken back.
 
 It never follows a symlink. When `~/.claude`, its `rules` folder, or a file it works on is one, as in some dotfile setups, it stops with an error before it changes anything: then fill in `rules/CLAUDE.template.md` and copy the rule files by hand.
 
@@ -49,7 +49,7 @@ It never follows a symlink. When `~/.claude`, its `rules` folder, or a file it w
 
 ### Undo
 
-- **Engineering rules:** this removes the files the install added, as long as they are still as it left them. One you have edited or replaced since is kept and named, and is yours from then on. A `lean-code.md`, `db-tables.md` or `concurrency-locks.md` that was yours before is not on the list and stays.
+- **Engineering rules:** this removes the files the install added, as long as they are still as it left them. One you have edited or replaced since is kept and named, and is yours from then on. A `lean-code.md`, `db-tables.md`, `concurrency-locks.md` or `ai-providers.md` that was yours before is not on the list and stays.
 
 ```bash
 node /absolute/path/to/switchboard/brain/install.mjs --undo

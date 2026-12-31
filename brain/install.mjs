@@ -10,7 +10,7 @@ import { constants, copyFileSync, lstatSync, mkdirSync, readFileSync, realpathSy
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-const RULES = ['lean-code.md', 'db-tables.md', 'concurrency-locks.md'];
+const RULES = ['lean-code.md', 'db-tables.md', 'concurrency-locks.md', 'ai-providers.md'];
 const ROOT = import.meta.dirname;
 const { O_RDONLY, O_CREAT, O_EXCL, O_WRONLY, O_NOFOLLOW, COPYFILE_EXCL } = constants;
 

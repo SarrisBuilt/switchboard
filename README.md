@@ -193,7 +193,7 @@ Switchboard still starts, Claude runs with its default behavior, and the Gemini 
 step 2 for each of Gemini's and Codex's tools that is installed. See [docs/getting-started.md](docs/getting-started.md) for the full file map and how to wire your own private knowledge playbooks, and `brain/README.md` for installer and verifier details.
 
 **1. Standing rules.** Every boss works from `~/.claude/CLAUDE.md`. This backs yours up and writes the new
-rules beside it, as `~/.claude/CLAUDE.switchboard-brain.md`; it also adds three engineering rules to
+rules beside it, as `~/.claude/CLAUDE.switchboard-brain.md`; it also adds four engineering rules to
 `~/.claude/rules/`, only where you have none of that name:
 
     node /absolute/path/to/switchboard/brain/install.mjs "Your Name"

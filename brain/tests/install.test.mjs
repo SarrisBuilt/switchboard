@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path';
 import { install } from '../install.mjs';
 
 const BRAIN = resolve(import.meta.dirname, '..');
-const RULES = ['concurrency-locks.md', 'db-tables.md', 'lean-code.md'];
+const RULES = ['ai-providers.md', 'concurrency-locks.md', 'db-tables.md', 'lean-code.md'];
 const shipped = (f) => readFileSync(join(BRAIN, 'rules', f), 'utf8');
 const sum = (s) => createHash('sha256').update(s).digest('hex');
 
@@ -64,7 +64,7 @@ test('undo keeps and names a rule that was edited or replaced, and a record that
   writeFileSync(h.ledger, `${readFileSync(h.ledger, 'utf8')}${sum('x')}  ../keep.md\n${sum('x')}  mine.md\nmine.md\n`);
   const r = h.run('--undo');
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /^Kept .*lean-code\.md: it was changed/m); assert.match(r.stdout, /^Kept .*db-tables\.md: it was replaced/m); assert.match(r.stdout, /^Removed .*concurrency-locks\.md$/m);
+  assert.match(r.stdout, /^Kept .*lean-code\.md: it was changed/m); assert.match(r.stdout, /^Kept .*db-tables\.md: it was replaced/m); assert.match(r.stdout, /^Removed .*concurrency-locks\.md$/m); assert.match(r.stdout, /^Removed .*ai-providers\.md$/m);
   assert.deepEqual(readdirSync(h.rules).sort(), ['db-tables.md', 'lean-code.md', 'mine.md']);
   assert.ok(readFileSync(h.rule('lean-code.md'), 'utf8').endsWith('My own line.\n') && existsSync(elsewhere) && existsSync(join(h.c, 'keep.md')));
 });

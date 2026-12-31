@@ -81,7 +81,7 @@ test('a name is only ever a name: --undo as the answer writes the rules and take
   fs.mkdirSync(own);
   const env = { HOME: own, PATH: bin, SB_LAUNCHER: 'detached' };
   assert.equal(spawnSync(process.execPath, [path.join(copy, 'brain', 'install.mjs'), 'Ada'], { env }).status, 0);
-  const kept = () => ['switchboard-brain.added', 'rules/lean-code.md', 'rules/db-tables.md', 'rules/concurrency-locks.md'].map((f) => fs.readFileSync(path.join(claude, f), 'utf8'));
+  const kept = () => ['switchboard-brain.added', 'rules/lean-code.md', 'rules/db-tables.md', 'rules/concurrency-locks.md', 'rules/ai-providers.md'].map((f) => fs.readFileSync(path.join(claude, f), 'utf8'));
   const before = kept();
   // The real wizard, told that its pipes are a terminal, and answered as it asks.
   const tty = 'data:text/javascript,process.stdin.isTTY=process.stdout.isTTY=true';
