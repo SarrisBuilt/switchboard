@@ -152,7 +152,6 @@ test('with one provider only, setup says how that one works alone and points new
     [['claude'], null, /^Without Codex, code reviews and fact checks fall back to a fresh, read-only Claude Opus pass\.$/m],
     [['agy'], 'gemini', /^Only Gemini is here: .*fresh, isolated, read-only Gemini Neon pass \(node scripts\/fresh-review\.mjs --provider gemini\)\.$/m],
     [['codex'], 'codex', /^Only Codex is here: .*fresh, isolated, read-only Codex Astra pass \(node scripts\/fresh-review\.mjs --provider codex\)\.$/m],
-    [['agy', 'codex'], null, /^Without Claude Code, no Claude chat or worker can run\. Gemini and Codex write code themselves/m],
     [['claude', 'agy'], null, /^Without Codex, .*Claude Opus pass/m],
     [['claude', 'codex'], null, null], [['claude', 'agy', 'codex'], null, null],
     [[], null, /^No AI tool is installed yet\. Any one of the three is enough to run Switchboard standalone/m],
@@ -164,10 +163,82 @@ test('with one provider only, setup says how that one works alone and points new
     assert.match(check, /Codex rules +not written yet/); assert.match(dry, /Codex rules \(when Codex is on\): run: node scripts\/codex-rules\.mjs/);
   }
   // One already chosen is kept, from the environment or from .env.
-  assert.doesNotMatch(run(['codex'], '--dry-run', { SB_DEFAULT_BOSS: 'claude' }), /add .*SB_DEFAULT_BOSS/);
+  for (const set of ['claude', '']) assert.doesNotMatch(run(['codex'], '--dry-run', { SB_DEFAULT_BOSS: set }), /add .*SB_DEFAULT_BOSS/); // an empty one counts: the server keeps it too
+  assert.match(run(['codex'], '--check', { SB_DEFAULT_BOSS: '' }), /New chats go to +claude, until the switch on the page is used$/m);
   fs.writeFileSync(path.join(copy, '.env'), 'SB_DEFAULT_BOSS=gemini\n');
   assert.doesNotMatch(run(['codex'], '--dry-run'), /add .*SB_DEFAULT_BOSS/);
   assert.match(run(['codex'], '--check'), /New chats go to +gemini, until/);
+  fs.writeFileSync(path.join(copy, '.env'), 'SB_DEFAULT_BOSS=codex\n'); // an empty one in the environment wins over the file, as in the server
+  assert.match(run(['codex'], '--check', { SB_DEFAULT_BOSS: '' }), /New chats go to   claude, until the switch on the page is used$/m);
+  assert.equal(fs.existsSync(ran), false, 'no program was started');
+});
+
+test('with Gemini and Codex but no Claude, setup asks who gets new chats, and keeps a choice already made', async () => {
+  const at = path.join(dir, 'two-bosses'), copy = path.join(at, 'switchboard'), script = path.join(copy, 'scripts', 'setup.mjs'), dotenv = path.join(copy, '.env');
+  for (const d of ['scripts', 'server', 'gemini', 'codex', 'brain']) fs.cpSync(path.join(REPO, d), path.join(copy, d), { recursive: true });
+  fs.writeFileSync(script, fs.readFileSync(script, 'utf8').replace(", '/opt/homebrew/bin', '/usr/local/bin']", ']')); // as above: only what this test puts there
+  fs.mkdirSync(path.join(copy, 'web', 'dist'), { recursive: true }); fs.writeFileSync(path.join(copy, 'web', 'dist', 'index.html'), ''); // built already
+  const own = path.join(at, 'home'), two = path.join(at, 'two'), three = path.join(at, 'three');
+  for (const d of [own, two, three]) fs.mkdirSync(d);
+  for (const [d, tools] of [[two, ['agy', 'codex']], [three, ['claude', 'agy', 'codex']]] as const) for (const t of tools) fs.writeFileSync(path.join(d, t), `#!/bin/sh\necho ${t} "$@" >> '${ran}'\n`, { mode: 0o755 });
+  const env = { HOME: own, PATH: two, SB_LAUNCHER: 'detached' };
+  const files = () => [copy, own].flatMap((d) => fs.readdirSync(d, { recursive: true, withFileTypes: true }).map((e) => { const f = path.join(e.parentPath, e.name); return [f, e.isFile() ? `${fs.statSync(f).mtimeMs} ${fs.readFileSync(f, 'base64')}` : 'dir']; }));
+  /** A read-only mode, which must leave every file as it was. */
+  const look = (mode: string, more: Record<string, string> = {}) => {
+    const before = files(), r = spawnSync(process.execPath, [script, mode], { encoding: 'utf8', input: '', env: { ...env, ...more } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(files(), before, `${mode} changed nothing`);
+    return r.stdout;
+  };
+  /** The real wizard, as above: no to every offer, and `answers` in turn to the question about the boss. */
+  const wizard = async (answers: string[], more: Record<string, string> = {}) => {
+    const tty = 'data:text/javascript,process.stdin.isTTY=process.stdout.isTTY=true';
+    const child = spawn(process.execPath, ['--import', tty, script], { env: { ...env, ...more }, timeout: 30_000 });
+    let out = '', seen = 0, asked = 0;
+    child.stdout.setEncoding('utf8').on('data', (s) => {
+      out += s;
+      const q = out.slice(seen).match(/\[(?:Y\/n|y\/N|gemini)\] /);
+      if (!q) return;
+      seen = out.length;
+      child.stdin.write(q[0] === '[gemini] ' ? `${answers[asked++] ?? ''}\n` : 'n\n');
+    });
+    const [code] = await once(child, 'close');
+    assert.equal(code, 0, out);
+    return { out, asked };
+  };
+  const boss = () => fs.readFileSync(dotenv, 'utf8').match(/^SB_DEFAULT_BOSS=.*$/gm);
+
+  const check = look('--check'), dry = look('--dry-run');
+  for (const out of [check, dry]) assert.match(out, /^Without Claude Code, no Claude chat or worker can run\. Gemini and Codex write code themselves/m);
+  assert.match(check, /New chats go to +not chosen yet: Claude is not installed, so setup will ask Gemini or Codex \(default gemini\) and set SB_DEFAULT_BOSS$/m);
+  assert.match(dry, /ask which boss they start with, Gemini or Codex \(default gemini\)/);
+  assert.match(dry, /\.env: add .*SB_DEFAULT_BOSS\./);
+
+  for (const [answers, want] of [[[''], 'gemini'], [['codex'], 'codex'], [['G'], 'gemini'], [['claude', 'c'], 'codex']] as const) { // anything else is asked again
+    fs.rmSync(dotenv, { force: true });
+    const { out, asked } = await wizard([...answers]);
+    assert.equal(asked, answers.length, out);
+    assert.deepEqual(boss(), [`SB_DEFAULT_BOSS=${want}`], out);
+  }
+
+  // A choice already made, in .env (even an empty line) or in the environment, is neither asked about nor changed.
+  for (const line of ['SB_DEFAULT_BOSS=codex', 'SB_DEFAULT_BOSS=']) {
+    fs.writeFileSync(dotenv, `${line}\n`);
+    assert.doesNotMatch(look('--dry-run'), /ask which boss|add .*SB_DEFAULT_BOSS/);
+    assert.doesNotMatch(look('--check'), /will ask Gemini or Codex/);
+    assert.equal((await wizard([])).asked, 0);
+    assert.deepEqual(boss(), [line]);
+  }
+  fs.rmSync(dotenv);
+  for (const set of ['codex', '']) { // an empty one in the environment counts too
+    assert.doesNotMatch(look('--dry-run', { SB_DEFAULT_BOSS: set }), /ask which boss|add .*SB_DEFAULT_BOSS/);
+    assert.doesNotMatch(look('--check', { SB_DEFAULT_BOSS: set }), /will ask Gemini or Codex|would set SB_DEFAULT_BOSS/);
+  }
+  for (const more of [{ SB_DEFAULT_BOSS: 'codex' }, { SB_DEFAULT_BOSS: '' }, { PATH: three }] as Record<string, string>[]) { // with Claude here too, it stays the default
+    fs.rmSync(dotenv, { force: true });
+    assert.equal((await wizard([], more)).asked, 0);
+    assert.equal(boss(), null);
+  }
   assert.equal(fs.existsSync(ran), false, 'no program was started');
 });
 

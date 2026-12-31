@@ -75,7 +75,9 @@ function onlyBoss(has = (bin) => !!find(bin)) {
   return has('claude') || has('agy') === has('codex') ? null : has('agy') ? 'gemini' : 'codex';
 }
 const readEnvFile = () => { try { return fs.readFileSync(DOTENV_FILE, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return ''; throw e; } };
-const setting = (k) => process.env[k] || parseDotenv(readEnvFile())[k] || '';
+const setting = (k) => process.env[k] ?? parseDotenv(readEnvFile())[k] ?? ''; // as loadDotenv: what the environment has wins, also when empty
+/** Gemini and Codex are both here, Claude is not, and nobody has said yet who gets new chats: then setup asks. A value already in the environment or a line in .env, even an empty one, is never asked over. */
+const asksBoss = () => !find('claude') && !!find('agy') && !!find('codex') && process.env.SB_DEFAULT_BOSS === undefined && !setting('SB_DEFAULT_BOSS') && !Object.hasOwn(parseDotenv(readEnvFile()), 'SB_DEFAULT_BOSS');
 const BRAIN = path.join(ROOT, 'brain'), RESOLVER = path.join(BRAIN, 'fleet', 'lib', 'resolve-policy.mjs'), INSTALLER = path.join(BRAIN, 'install.mjs');
 /** Why the bundled brain cannot be used where it is; null when it can. */
 const noBrain = () => (![RESOLVER, INSTALLER].every((f) => fs.existsSync(f)) ? `not found at ${BRAIN}`
@@ -88,8 +90,8 @@ const codexRulesFile = () => setting('SB_CODEX_RULES') || path.join(HOME, '.conf
 const launcher = () => { try { return resolveLauncher({ env: { SB_LAUNCHER: setting('SB_LAUNCHER') } }); } catch (e) { return e.message; } };
 const launcherText = (l) => (l === 'systemd' ? 'systemd (one user unit per session)' : l === 'detached' ? 'detached (one background process per session, no systemd needed)' : l);
 
-/** The settings this computer needs, given what is installed. Only ever added to .env, never changed there. */
-function settings(tools, resolver) {
+/** The settings this computer needs, given what is installed. `boss`: where new chats go. Only ever added to .env, never changed there. */
+function settings(tools, resolver, boss = onlyBoss()) {
   const out = {};
   for (const t of tools) {
     const at = find(t.bin);
@@ -97,8 +99,7 @@ function settings(tools, resolver) {
     if (at && (t.bin === 'agy' || at !== path.join(HOME, '.local/bin', t.bin))) out[t.env] = at;
   }
   if (resolver) out.SB_POLICY_RESOLVER = resolver;
-  const only = onlyBoss();
-  if (only && !setting('SB_DEFAULT_BOSS')) out.SB_DEFAULT_BOSS = only; // the switch on the page starts there
+  if (boss && process.env.SB_DEFAULT_BOSS === undefined && !setting('SB_DEFAULT_BOSS')) out.SB_DEFAULT_BOSS = boss; // the switch on the page starts there
   return out;
 }
 
@@ -119,7 +120,8 @@ function report() {
   row('Standing rules', rulesInUse() ? `in use: ${OWN_RULES}` : fs.existsSync(NEW_RULES) ? `written, not in use yet: ${NEW_RULES}` : 'not installed (optional)');
   row('Gemini rules', fs.existsSync(rulesFile()) ? rulesFile() : 'not written yet');
   row('Codex rules', fs.existsSync(codexRulesFile()) ? codexRulesFile() : 'not written yet');
-  row('New chats go to', `${setting('SB_DEFAULT_BOSS') || 'claude'}, until the switch on the page is used${!setting('SB_DEFAULT_BOSS') && onlyBoss() ? ` (setup would set SB_DEFAULT_BOSS=${onlyBoss()})` : ''}`);
+  row('New chats go to', asksBoss() ? 'not chosen yet: Claude is not installed, so setup will ask Gemini or Codex (default gemini) and set SB_DEFAULT_BOSS'
+    : `${setting('SB_DEFAULT_BOSS') || 'claude'}, until the switch on the page is used${!setting('SB_DEFAULT_BOSS') && process.env.SB_DEFAULT_BOSS === undefined && onlyBoss() ? ` (setup would set SB_DEFAULT_BOSS=${onlyBoss()})` : ''}`);
   const keys = Object.keys(parseDotenv(readEnvFile()));
   row('.env', fs.existsSync(DOTENV_FILE) ? `${DOTENV_FILE} (${keys.length ? keys.join(', ') : 'empty'})` : 'none (optional)'); // names only: a value may be a secret
   row('Web page', built() ? 'built' : 'not built yet (npm run build)');
@@ -134,7 +136,9 @@ function dryRun() {
   if (!brain) steps.push(rulesInUse() ? 'Standing rules: already in use, kept.' : `Standing rules: offer to run: node brain/install.mjs   It writes ${NEW_RULES}, and leaves a CLAUDE.md of yours as it is.`);
   steps.push(`Gemini rules (when Gemini is on): run: node scripts/gemini-rules.mjs   It writes ${rulesFile()}`);
   steps.push(`Codex rules (when Codex is on): run: node scripts/codex-rules.mjs   It writes ${codexRulesFile()}`);
-  const { added } = mergeDotenv(readEnvFile(), settings(TOOLS, linked || brain ? null : RESOLVER));
+  const asks = asksBoss();
+  if (asks) steps.push('New chats: ask which boss they start with, Gemini or Codex (default gemini), for SB_DEFAULT_BOSS.');
+  const { added } = mergeDotenv(readEnvFile(), settings(TOOLS, linked || brain ? null : RESOLVER, asks ? 'gemini' : undefined));
   steps.push(added.length ? `.env: add ${added.join(', ')}. Lines already there stay as they are.` : '.env: nothing to add.');
   if (!packages()) steps.push('Packages: run: npm ci');
   steps.push(built() ? 'Web page: already built.' : 'Web page: run: npm run build');
@@ -169,6 +173,13 @@ async function yes(question, byDefault = true) {
     if (!a) return byDefault;
     if (/^(y|yes)$/.test(a)) return true;
     if (/^(n|no)$/.test(a)) return false;
+  }
+}
+async function whichBoss() {
+  for (;;) {
+    const a = (await ask('Claude is not installed. Which boss should new chats start with, Gemini or Codex? [gemini] ')).toLowerCase();
+    if (!a || /^(g|gemini)$/.test(a)) return 'gemini';
+    if (/^(c|codex)$/.test(a)) return 'codex';
   }
 }
 const runHere = (cmd, a) => spawnSync(cmd, a, { cwd: ROOT, stdio: 'inherit' }).status === 0;
@@ -303,7 +314,7 @@ if (has('codex')) {
 
 heading('4. Settings (.env)');
 const before = readEnvFile();
-const wanted = settings(on, resolver);
+const wanted = settings(on, resolver, asksBoss() ? await whichBoss() : undefined);
 const { text, added } = mergeDotenv(before, wanted);
 if (added.length) {
   try { writeDotenv(DOTENV_FILE, text); console.log(`Added to ${DOTENV_FILE}: ${added.join(', ')}.`); } catch (e) {
