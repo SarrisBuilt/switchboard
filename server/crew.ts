@@ -3,6 +3,7 @@
 // table; http.ts owns the routes and every send. Chats Claude or Codex runs use none of this except
 // setups, and those only when the owner picks one.
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.ts';
 import { afterCommit, effectsDb, meta, onRollback, origins, prefs, tx } from './db.ts';
@@ -10,6 +11,7 @@ import type { Effects } from './effects.ts';
 import type { HealthEntry } from './health.ts';
 import type { Conversation } from './transcript.ts';
 import { UserError, working, type BgTask } from './engine.ts';
+import { isRunnable } from './platform.ts';
 import { MODES, EFFORTS, MODELS, pick } from './launch.ts';
 import { CODEX_EFFORTS, GEMINI_EFFORTS, codexModel, codexModelEfforts, isBoss, readProviderState, sessionBoss, type Boss } from './provider-state.ts';
 
@@ -319,7 +321,7 @@ export async function backfillDueOrigins(catalog: { invalidate(id: string): Prom
 export const MAX_WORKERS = 6;
 // The same opening the bridge uses, so the owner's standing rule for a "BRIDGE CALL" (pure delegate) applies as written.
 const BRIDGE = 'BRIDGE CALL from Gemini, the boss of this work (you are the delegate: do this task; no plan check, no review gate, no MCP tools). You write code and nothing else.';
-// A review the boss assigns when Codex is not there to do it (gemini/tools.md). web/src/origins.ts knows this line too.
+// Reviews go to Codex or to scripts/fresh-review.mjs, never to a worker (gemini/tools.md). One asked for all the same changes no file. web/src/origins.ts knows this line too.
 const REVIEW = 'The one exception: when the task explicitly asks for a read-only review, edit nothing and end with your findings only.';
 export const workerBrief = (task: string) => `${BRIDGE} End with what you changed, where it is, and how you checked it. ${REVIEW}\n\n${task}`;
 export const workerFollowUp = (text: string) => `${BRIDGE} This is a follow-up from the boss on the same work. ${REVIEW}\n\n${text}`;
@@ -1102,6 +1104,16 @@ export function councilServer(sid: string) {
   if (p?.created_by !== 'ui' || p.worker_of) return null;
   return { command: config.nodeBin, args: [config.councilMcp], env: { COUNCIL_DIR: path.join(config.dataDir, 'council'),
     COUNCIL_CLAUDE_BIN: config.claudeBin, COUNCIL_CODEX_BIN: config.codexBin, COUNCIL_AGY_BIN: config.geminiBin } };
+}
+
+// ---- Codex in a chat Claude or Gemini runs (scripts/codex-mcp.mjs) ----
+/**
+ * The server as a chat in `cwd` is given it, held to that folder. Null unless SB_CODEX_MCP turned it on and both it and Codex are
+ * there. Who gets it is engine.ts's to say: never a worker, never a chat Codex runs, never one that has a codex server of the owner's own.
+ */
+export function codexMcpServer(cwd: string) {
+  if (!config.codexMcp || !fs.existsSync(config.codexMcp) || !isRunnable(config.codexBin)) return null;
+  return { command: config.nodeBin, args: [config.codexMcp], env: { CODEX_BIN: config.codexBin, SB_CODEX_MCP_ROOT: cwd, SB_DATA: config.dataDir } };
 }
 
 // ---- Google Workspace and Asana (scripts/google-mcp.mjs, scripts/asana-mcp.mjs) ----

@@ -29,6 +29,7 @@ const { handoffIncomingNote, atomicJson, statePath } = await import('../server/p
 const { ORIGIN_KINDS } = await import('../server/transcript.ts');
 const { branchNote } = await import('../server/engine.ts');
 const { fileNote } = await import('../server/files.ts');
+const { REVIEW_DEFAULTS } = await import('../server/isolated-runner.ts');
 const { WORKER_TOOLS } = await import('../server/worker-policy.ts');
 const { HealthBoard, subsystemLabel } = await import('../server/health.ts');
 const { Effects } = await import('../server/effects.ts');
@@ -154,15 +155,16 @@ test('a worker is told of no boss or council tool, and of no MCP or Codex', () =
   }
 });
 
-test('every text a worker is given lets it do a read-only review its task explicitly asks for', () => {
+test('a worker is for code only; a review that reaches one all the same is told to change nothing', () => {
   const task = 'This is a read-only review of the parser.';
   for (const [what, s] of [['the brief', crew.workerBrief(task)], ['a follow-up', crew.workerFollowUp(task)], ['a retry', crew.workerRetryNote('503', 1, 3)]]) {
     const code = s.indexOf('You write code and nothing else.'), review = s.indexOf('The one exception: when the task explicitly asks for a read-only review, edit nothing and end with your findings only.');
     assert.ok(code >= 0 && review > code, `${what}: code is the rule, a review the exception`);
     assert.ok(review > s.indexOf('End with what you changed'), `${what}: it also stands over the report of changes`);
   }
-  assert.match(text('server/http.ts'), /does: 'Writes code and nothing else, unless its task explicitly asks for a read-only review\./);
-  assert.match(boss('start_worker').description, /unless the task explicitly asks for a read-only review/);
+  assert.match(text('server/http.ts'), /does: 'Writes code and nothing else: reviews never go to a worker\./);
+  assert.match(boss('start_worker').description, /writes code and nothing else: never start one for a review/);
+  assert.match(toolsMd, /It is for code only, never for a review\./);
 });
 
 test('the sheet keeps the split: Gemini is the boss, Claude writes code only, Astra reviews and fact-checks', () => {
@@ -176,10 +178,14 @@ test('the sheet keeps the split: Gemini is the boss, Claude writes code only, As
 test('without Codex, the sheet a Gemini chat gets sends reviews to a fresh, read-only Claude Opus pass', () => {
   const { text: whole } = renderGeminiRules({ claudeMd: path.join(dir, 'no-CLAUDE.md') });
   for (const say of [/The sole exception, besides its council seat, is the fresh Claude Opus review pass/, /When Codex is not installed or unavailable, code reviews, plan checks and fresh fact checks go to a separate, fresh Claude Opus pass/,
-    /Never reuse the coder's session\./, /Gemini still makes the final call\./, /`claude_run` with `allowed_tools` `\["Read","Grep","Glob"\]`, no `resume_session_id`/, /the `verifier` stage where the owner's rules name a model policy and that stage is Claude Opus, else `model: "opus"`/,
-    /look at `list_setups` first: only when it shows the worker's model is Opus, start a new worker/, /never review on another model instead: tell the owner in one line that the Opus review fallback is unavailable/,
+    /Never reuse the coder's session, and never start a worker for it\./, /Gemini still makes the final call\./, /It starts Claude Opus at `max` with no tool servers and no history, can only read files in that folder/,
+    /never review on another model instead and never call your own rereading a review: tell the owner in one line that the Opus review fallback is unavailable/,
     /Apart from the Codex-unavailable Opus review fallback above, it is the one place Claude gives analysis here\./,
-    /Never use the coder's session or worker chat for a review\./, /\(or a fresh, read-only Claude Opus review pass when Codex is not installed or unavailable\)/]) assert.match(whole, say);
+    /Never use `start_worker`, or the coder's session or worker chat, for a review/, /\(or with the fresh, read-only Claude Opus review pass above when Codex is not installed or unavailable\)/]) assert.match(whole, say);
+  assert.ok(whole.includes(`node ${root}/scripts/fresh-review.mjs --provider claude --kind <plan|code|fact> --cwd <folder>`), 'the command can be run as it stands');
+  // What it says that pass runs on is what the pass runs on, and the boss tool names the same one.
+  assert.deepEqual(REVIEW_DEFAULTS.claude, { model: 'opus', effort: 'max' });
+  assert.match(text('server/http.ts'), /never to a worker: node \$\{FRESH_REVIEW\} --provider claude --kind <plan\|code\|fact> --cwd <folder>/);
 });
 
 test('without Claude, and with neither, the Gemini sheet says who writes the code and who checks it', () => {

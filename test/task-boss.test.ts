@@ -190,6 +190,7 @@ test('socket: who runs a new chat a chat opened for a task asks for', async (t) 
     const r = await fetch(`${origin}/api/crew`, { method: 'POST', headers: { 'content-type': 'application/json', origin }, body: JSON.stringify({ sid: id, token: crewToken(id), tool: 'list_setups', args: {} }) });
     const { result } = await r.json() as any;
     assert.deepEqual([result.claude_available, result.workers[0].who, result.workers[0].model, result.workers[0].effort], [true, 'claude', 'opus', 'high']);
+    assert.match(result.also, /no codex tools, .*never to a worker: node \/.*\/scripts\/fresh-review\.mjs --provider claude --kind <plan\|code\|fact> --cwd <folder>$/);
     // With no Claude here: said where the boss looks, and a worker is refused at once instead of failing in its own chat.
     const bin = config.claudeBin;
     config.claudeBin = path.join(dir, 'no-claude');
@@ -198,7 +199,7 @@ test('socket: who runs a new chat a chat opened for a task asks for', async (t) 
       const none = (await call('list_setups', {})).result;
       assert.equal(none.claude_available, false);
       assert.match(none.workers[0].unavailable, /Claude Code is not installed/);
-      assert.match(none.also, /write the code yourself or with your own subagents\..*scripts\/fresh-review\.mjs --provider gemini$/);
+      assert.match(none.also, /write the code yourself or with your own subagents\..*scripts\/fresh-review\.mjs --provider gemini --kind <plan\|code\|fact> --cwd <folder>$/);
       assert.match((await call('start_worker', { who: 'claude', task: 'x' })).error, /no Claude worker can be started/);
     } finally { config.claudeBin = bin; }
   });

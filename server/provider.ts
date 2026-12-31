@@ -19,6 +19,7 @@ type Config = { id: string; cwd: string; bin: string; args: string[]; env: Recor
   // ids: every model id agy lists (provider-state.ts geminiId). extra: the saved setup's instruction, added after the rules.
   // crew: the boss tools' server and this chat's proof of who is calling (crew.ts); absent for a worker, which never gets them.
   gemini?: { bin: string; model: string; rules: string; bridge: string; ids?: string[]; extra?: string; crew?: { script: string; url: string; token: string }; council?: Server | null;
+    codex?: Server | null; // the bundled Codex tools (crew.ts codexMcpServer), never for a worker
     // workspace: Google and Asana (crew.ts workspaceServers), never for a worker.
     workspace?: (Server & { name: string })[];
     // name: what this boss is called. persona: the owner's personality hook (persona.ts), when one is set.
@@ -44,16 +45,30 @@ function sentIds(file: string): string[] {
   });
 }
 
+/** A settings file that may not be there, or not be readable: then it sets nothing. */
+const readSettings = (p: string): any => { try { return JSON.parse(fs.readFileSync(p, 'utf8')) ?? {}; } catch { return {}; } };
+
 /** The tool servers Claude Code is set up with here (user, folder and project level), switched-off ones left out, ${VAR} filled in. */
 function claudeServers(home: string, cwd: string, env: Record<string, string>) {
-  const read = (p: string) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return {}; } };
-  const global = read(path.join(home, '.claude.json'));
+  const global = readSettings(path.join(home, '.claude.json'));
   const project = global.projects?.[cwd] ?? {};
-  const servers = { ...global.mcpServers, ...read(path.join(cwd, '.mcp.json')).mcpServers, ...project.mcpServers };
+  const servers = { ...global.mcpServers, ...readSettings(path.join(cwd, '.mcp.json')).mcpServers, ...project.mcpServers };
   const disabled = new Set(project.disabledMcpServers ?? []);
   const expand = (s: string) => expandVars(s, env);
   const list = Object.entries(servers).filter(([name, s]: [string, any]) => /^[\w-]+$/.test(name) && !disabled.has(name) && !s.disabled) as [string, any][];
   return { list, expand };
+}
+
+/** Where Google's tool keeps the tool servers it is set up with, in its own folders and in the one a chat works in. */
+const geminiConfigs = (home: string, cwd: string) => [...['config/mcp_config.json', 'antigravity-cli/mcp_config.json', 'antigravity-cli/settings.json', 'settings.json'].map((f) => path.join(home, '.gemini', f)), path.join(cwd, '.gemini', 'settings.json')];
+/**
+ * Has the owner set up a `codex` tool server of their own that a chat of this boss gets? Then it stays, and the bundled one (crew.ts
+ * codexMcpServer) is not put beside it or over it. A Gemini chat gets the servers of both: Claude's by acpServers, its own by itself.
+ */
+export function ownCodexServer(boss: 'claude' | 'gemini', home: string, cwd: string, env: Record<string, string>): boolean {
+  const isCodex = (name: string) => name.toLowerCase() === 'codex';
+  return claudeServers(home, cwd, env).list.some(([name]) => isCodex(name)) || (boss === 'gemini' && geminiConfigs(home, cwd)
+    .some((f) => Object.entries(readSettings(f).mcpServers ?? {}).some(([name, s]: [string, any]) => isCodex(name) && !!s && !s.disabled && s.enabled !== false)));
 }
 
 /** A Google or Asana server set up for Claude: by name, or by running one of the workspace scripts. Reserved for workspaceServers. */
@@ -62,9 +77,9 @@ export const workspaceLike = (name: string, s: any) => /^(google|asana)$/i.test(
 
 /**
  * The same tool servers in the form Google's tool takes with a new session (ACP mcpServers). With Gemini as boss the
- * Codex bridge stays (Astra reviews and fact-checks) and the Claude bridge is added (Claude writes the code).
+ * Codex bridge stays (Astra reviews and fact-checks), else the bundled one takes its place where it is turned on (`codex`), and the Claude bridge is added (Claude writes the code).
  */
-export function acpServers(home: string, cwd: string, env: Record<string, string>, bridge: string, claudeBin: string, crew?: { script: string; url: string; token: string; sid: string }, council?: Server | null, workspace: (Server & { name: string })[] = []) {
+export function acpServers(home: string, cwd: string, env: Record<string, string>, bridge: string, claudeBin: string, crew?: { script: string; url: string; token: string; sid: string }, council?: Server | null, workspace: (Server & { name: string })[] = [], codex?: Server | null) {
   const { list, expand } = claudeServers(home, cwd, env);
   const pairs = (o: Record<string, unknown> | undefined) => Object.entries(o ?? {}).map(([name, v]) => ({ name, value: expand(String(v)) }));
   const out: any[] = [];
@@ -81,6 +96,7 @@ export function acpServers(home: string, cwd: string, env: Record<string, string
   if (crew && fs.existsSync(crew.script)) out.push({ name: 'crew', command: process.execPath, args: [crew.script],
     env: [{ name: 'SB_URL', value: crew.url }, { name: 'SB_SESSION', value: crew.sid }, { name: 'SB_TOKEN', value: crew.token }] });
   if (council && fs.existsSync(council.args[0])) out.push({ name: 'council', command: council.command, args: council.args, env: pairs(council.env) });
+  if (codex && fs.existsSync(codex.args[0]) && !ownCodexServer('gemini', home, cwd, env)) out.push({ name: 'codex', command: codex.command, args: codex.args, env: pairs(codex.env) });
   // Google and Asana come only from here (workspaceLike above drops any set up for Claude), so a chat given none gets none.
   for (const w of workspace) {
     if (w.args[0] && fs.existsSync(w.args[0])) out.push({ name: w.name, command: w.command, args: w.args, env: pairs(w.env) });
@@ -488,7 +504,7 @@ export class ProviderRunner extends EventEmitter {
   private geminiSession() {
     const g = this.cfg.gemini!, env = this.cfg.env;
     let rules = ''; try { rules = fs.readFileSync(g.rules, 'utf8'); } catch { this.notice('Gemini\'s rule sheet could not be read. This chat runs without the owner\'s standing rules.', 'error'); }
-    return { cwd: this.cfg.cwd, mcpServers: acpServers(env.HOME || this.cfg.cwd, this.cfg.cwd, env, g.bridge, this.cfg.bin, g.crew && { ...g.crew, sid: this.cfg.id }, g.council, g.workspace),
+    return { cwd: this.cfg.cwd, mcpServers: acpServers(env.HOME || this.cfg.cwd, this.cfg.cwd, env, g.bridge, this.cfg.bin, g.crew && { ...g.crew, sid: this.cfg.id }, g.council, g.workspace, g.codex),
       _meta: { antigravity: { systemPrompt: { append: [rules, g.extra].filter(Boolean).join('\n\n') } } } };
   }
   /** True when agy had to start a new session, which knows nothing of this chat yet. */

@@ -5,7 +5,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { bossName, bossSetting } from './names.ts';
 import { loadDotenv } from './dotenv.ts';
-import { defaultRunDir, defaultTerminal } from './platform.ts';
+import { defaultBin, defaultRunDir, defaultTerminal } from './platform.ts';
 
 loadDotenv(); // before anything below, or any module after this one, reads a setting
 
@@ -14,6 +14,15 @@ const home = os.homedir();
 const uid = process.getuid?.() ?? 1000;
 
 const list = (v: string | undefined) => (v || '').split(/\s+/).filter(Boolean);
+
+/** SB_CODEX_MCP: off unless it says otherwise. 1, true or yes is the server that ships here; a whole path is one of the owner's own. */
+export function codexMcpSetting(v: string | undefined): string {
+  const s = (v ?? '').trim();
+  if (/^(1|true|yes)$/i.test(s)) return path.resolve(import.meta.dirname, '..', 'scripts', 'codex-mcp.mjs');
+  if (path.isAbsolute(s)) return s;
+  if (s && !/^(0|false|no)$/i.test(s)) console.error('SB_CODEX_MCP is neither 1 nor a whole path to a script, so it is off.');
+  return '';
+}
 
 // What each boss is called on screen and in the chatting groups. The badges show their initials.
 const claudeName = bossName(env.SB_CLAUDE_NAME, 'Claude'), geminiName = bossName(env.SB_GEMINI_NAME, 'Gemini'), codexName = bossName(env.SB_CODEX_NAME, 'Codex');
@@ -32,14 +41,14 @@ export const config = {
   home,
   uid,
   claudeDir: env.SB_CLAUDE_DIR || path.join(home, '.claude'),
-  claudeBin: env.SB_CLAUDE_BIN || path.join(home, '.local/bin/claude'),
-  codexBin: env.SB_CODEX_BIN || path.join(home, '.local/bin/codex'),
+  claudeBin: env.SB_CLAUDE_BIN || defaultBin('claude', home),
+  codexBin: env.SB_CODEX_BIN || defaultBin('codex', home),
   codexModel: env.SB_CODEX_MODEL || '',
   // The rule sheet a chat Codex runs is given (gemini-rules.ts writes it, from codex/ and ~/.claude/CLAUDE.md).
   codexRules: env.SB_CODEX_RULES || path.join(home, '.config/switchboard/codex-rules.md'),
   // Gemini as boss (the master switch, http.ts 'boss'): Google's own tool, the model that drives a chat, the rule
   // sheet it is given in place of ~/.claude/CLAUDE.md (gemini-rules.ts writes it), and the bridge it reaches Claude through.
-  geminiBin: env.SB_GEMINI_BIN || path.join(home, '.local/bin/agy'),
+  geminiBin: env.SB_GEMINI_BIN || defaultBin('agy', home),
   geminiModel: env.SB_GEMINI_MODEL || 'gemini-4-neon-high', // Carbon reads better but takes 20 to 45 s to start a reply (measured 2026-12-21); Neon takes about 8
   geminiRules: env.SB_GEMINI_RULES || path.join(home, '.config/switchboard/gemini-rules.md'),
   claudeBridge: env.SB_CLAUDE_BRIDGE || '', // an MCP server script that runs Claude for a short piece of code (claude_run). Empty = the boss uses start_worker only
@@ -101,6 +110,8 @@ export const config = {
   bossMcp: path.resolve(import.meta.dirname, '..', 'scripts', 'boss-mcp.mjs'),
   // The council (scripts/council-mcp.mjs): three seats answer one brief, whoever the boss is.
   councilMcp: path.resolve(import.meta.dirname, '..', 'scripts', 'council-mcp.mjs'),
+  // Codex as reviewer and second pair of hands in a chat Claude or Gemini runs (scripts/codex-mcp.mjs, crew.ts codexMcpServer). Empty = off.
+  codexMcp: codexMcpSetting(env.SB_CODEX_MCP),
   // Google Workspace and Asana for a chat Gemini or Codex runs (crew.ts workspaceServers): each script signs in from its own files
   // on disk. An empty string turns one off.
   googleMcp: env.SB_GOOGLE_MCP ?? path.resolve(import.meta.dirname, '..', 'scripts', 'google-mcp.mjs'),

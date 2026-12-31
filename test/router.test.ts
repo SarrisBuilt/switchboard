@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { codexSignIn } from './provider-fixtures.ts';
 import { promptFor, parsePick, decide, isApproval, noThink, tierOf, sameModel, topEffort, fableWindow, fableFromWindow, parseProbe, isLimitError, fableState, offPin, returnToPin, noteLimit, decideCodex, resolveJudgeRoute, policyModel, ask, followBoss, FABLE_OUT, FABLE_FRESH, type Pick, type FableState, type Probe } from '../server/router.ts';
 import type { Item } from '../server/transcript.ts';
 import { config } from '../server/config.ts';
@@ -401,6 +402,7 @@ test('with Codex as the only tool here, a Claude policy is judged by Codex and r
   const codex = path.join(dir, 'codex');
   fs.writeFileSync(codex, `#!${process.execPath}\nif (process.argv[2] === 'login') { console.log('Logged in using ChatGPT'); process.exit(0); }
 for (const e of [{ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify({ model: 'opus', effort: 'high', why: process.argv[process.argv.indexOf('-m') + 1] }) } }, { type: 'turn.completed' }]) console.log(JSON.stringify(e));`, { mode: 0o700 });
+  const home = process.env.CODEX_HOME; process.env.CODEX_HOME = path.dirname(codexSignIn(dir));
   try {
     Object.assign(config, { claudeBin: path.join(dir, 'none'), geminiBin: path.join(dir, 'none'), codexBin: codex, codexModel: '', judgeProvider: '', dataDir: dir });
     followBoss(() => 'codex');
@@ -408,7 +410,7 @@ for (const e of [{ type: 'item.completed', item: { type: 'agent_message', text: 
     config.judgeProvider = 'claude';
     const err = console.error; console.error = () => {};
     try { assert.equal(await ask('claude-sonnet-5-6', 'low', 'rubric', 'message', 10_000), null, 'named, and not there: nothing is switched'); } finally { console.error = err; }
-  } finally { Object.assign(config, was); followBoss(() => config.defaultBoss); fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { if (home === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = home; Object.assign(config, was); followBoss(() => config.defaultBoss); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('a chat Codex runs keeps its model and gets the effort a message needs', () => {

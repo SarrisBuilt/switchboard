@@ -14,6 +14,8 @@ import path from 'node:path';
 import { prepareAppFolder, prepareIsolatedGeminiEnv, writeGate } from './gemini-isolation.ts';
 import { shq } from './platform.ts';
 import { CODEX_DEFAULT_MODEL, GEMINI_EFFORTS, GEMINI_MODELS, geminiId, type Boss } from './provider-state.ts';
+// @ts-ignore: a plain .mjs script
+import { makeRedactor } from '../scripts/lib/mcp-stdio.mjs';
 
 export const REVIEW_KINDS = ['plan', 'code', 'fact', 'review'] as const;
 export type ReviewKind = (typeof REVIEW_KINDS)[number];
@@ -38,14 +40,21 @@ export const plainEnv = (env: Record<string, string>): Record<string, string> =>
 
 const live = new Set<number>();
 const killGroup = (pid: number, sig: NodeJS.Signals) => { try { process.kill(-pid, sig); } catch { /* gone */ } };
-process.on('exit', () => { for (const pid of live) killGroup(pid, 'SIGKILL'); });
+const snapshots = new Set<string>(); // sign-in copies of jobs under way (snapshotCodexAuth)
+process.on('exit', () => { for (const pid of live) killGroup(pid, 'SIGKILL'); for (const d of snapshots) dropFolder(d); });
+/** Gone, also when a process killed a moment ago was still writing in it. */
+const dropFolder = (d: string) => fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 
 type Child = { write(s: string): void; end(s?: string): void; stop(why: string): void; close(): void };
 type Ended = { code: number | null; stdout: string; stderr: string; why: string | null };
-/** Runs a command. `onLine` hears each line it prints. stop(): everything is killed at once, for `why`. close(): asked to go, then made to. */
-function runGroup(bin: string, args: string[], o: { cwd: string; env: Record<string, string>; ms: number; stdin?: string; onLine?: (line: string, c: Child) => void; begin?: (c: Child) => void }): Promise<Ended> {
+const STDERR_MAX = 256 << 10;
+/**
+ * Runs a command. Its stderr comes back whole, to be scrubbed of secrets before anything of it is cut; one past STDERR_MAX is dropped
+ * whole, since the end of a text cut in the middle of a token is a piece of that token nobody recognises. `onLine` hears each line it prints. stop(): everything is killed at once, for `why`. close(): asked to go, then made to.
+ */
+export function runGroup(bin: string, args: string[], o: { cwd: string; env: Record<string, string>; ms: number; stdin?: string; onLine?: (line: string, c: Child) => void; begin?: (c: Child) => void }): Promise<Ended> {
   return new Promise((resolve) => {
-    let stdout = '', stderr = '', buf = '', why: string | null = null, done = false, asked: NodeJS.Timeout | undefined, late: NodeJS.Timeout | undefined;
+    let stdout = '', stderr = '', stderrTruncated = false, buf = '', why: string | null = null, done = false, asked: NodeJS.Timeout | undefined, late: NodeJS.Timeout | undefined;
     const child = spawn(bin, args, { cwd: o.cwd, env: o.env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
     const pid = child.pid;
     if (pid) live.add(pid);
@@ -54,7 +63,7 @@ function runGroup(bin: string, args: string[], o: { cwd: string; env: Record<str
       done = true;
       for (const t of [timer, asked, late]) clearTimeout(t);
       if (pid) { killGroup(pid, 'SIGKILL'); live.delete(pid); } // whatever it left behind goes with it
-      resolve({ code, stdout, stderr, why });
+      resolve({ code, stdout, stderr: stderrTruncated ? `[stderr omitted: exceeded ${STDERR_MAX >> 10} KiB]` : stderr, why });
     };
     const c: Child = {
       write: (s) => { child.stdin.write(s); },
@@ -73,7 +82,9 @@ function runGroup(bin: string, args: string[], o: { cwd: string; env: Record<str
       stdout += d; buf += d;
       for (let i = buf.indexOf('\n'); i >= 0 && !why; i = buf.indexOf('\n')) { const line = buf.slice(0, i); buf = buf.slice(i + 1); if (line.trim()) hear(line); }
     });
-    child.stderr.on('data', (d: string) => { stderr = (stderr + d).slice(-2000); });
+    child.stderr.on('data', (d: string) => {
+      if (stderrTruncated || stderr.length + d.length > STDERR_MAX) { stderrTruncated = true; stderr = ''; } else stderr += d;
+    });
     child.on('error', (e) => { why ??= (e as NodeJS.ErrnoException).code === 'ENOENT' ? `${bin} is not there.` : e.message; if (!pid) finish(null); });
     child.on('exit', (code) => {
       if (pid) killGroup(pid, 'SIGKILL'); // a process it started may hold its output open
@@ -87,7 +98,8 @@ function runGroup(bin: string, args: string[], o: { cwd: string; env: Record<str
 
 const parse = (line: string): any => { try { return JSON.parse(line); } catch { return null; } };
 type Answer = { text: string } | { error: string };
-const failed = (r: Ended, name: string): string => r.why ?? `${name} gave no answer (exit ${r.code}).${r.stderr.trim() ? ` ${r.stderr.trim().slice(-300)}` : ''}`;
+/** Why there is no answer. `scrub` takes known secrets out of what it printed, before that is cut. */
+const failed = (r: Ended, name: string, scrub: (s: string) => string = String): string => { const said = scrub(r.stderr).trim().slice(-300); return r.why ?? `${name} gave no answer (exit ${r.code}).${said ? ` ${said}` : ''}`; };
 
 // ---- Claude ----
 
@@ -233,7 +245,9 @@ async function claudeReview(o: ReviewOpts, model: string, effort: string): Promi
 
 // ---- Codex ----
 
-const CODEX_OFF = ['apps', 'plugins', 'remote_plugin', 'browser_use', 'browser_use_external', 'computer_use', 'image_generation', 'in_app_browser', 'multi_agent',
+/** What no Codex run of ours has, whatever it is for: anything that reaches past the folder it works in. */
+export const CODEX_NEVER = ['apps', 'plugins', 'remote_plugin', 'browser_use', 'browser_use_external', 'computer_use', 'image_generation', 'in_app_browser', 'multi_agent'];
+const CODEX_OFF = [...CODEX_NEVER,
   'shell_tool', 'unified_exec', 'view_image']; // view_image opens any file on the computer, and says nothing of it in its events
 const REVIEW_FS = path.resolve(import.meta.dirname, '..', 'scripts', 'lib', 'review-fs-mcp.mjs'), REVIEW_FS_TOOLS = ['list_files', 'read_file'];
 /** A value for Codex's -c, which reads TOML: a JSON string is one, but for the one character JSON leaves bare. */
@@ -244,17 +258,91 @@ const reviewServer = (root: string) => `mcp_servers={review_fs={command=${toml(p
 const CODEX_ITEMS = new Set(['agent_message', 'reasoning', 'error']);
 const isReviewFs = (item: any) => item?.type === 'mcp_tool_call' && item.server === 'review_fs' && REVIEW_FS_TOOLS.includes(item.tool);
 
+export const CODEX_NO_LOGIN = 'Codex needs a ChatGPT subscription login. Run codex login; API billing is not used here.';
+/** A sign-in that is not used. `login`: there is none, it is of another kind, or it is ChatGPT's but cannot be used as it is. */
+export class CodexAuthError extends Error {
+  login: 'none' | 'not chatgpt' | 'unusable';
+  constructor(login: CodexAuthError['login'], message: string) { super(message); this.login = login; }
+}
+/** Where Codex keeps its sign-in, by the environment it would get. */
+export const codexHome = (env: Record<string, string | undefined>) => env.CODEX_HOME || path.join(env.HOME || os.homedir(), '.codex');
+/** The secrets in the sign-in file of a Codex home, to be scrubbed from what is shown. None when there is no such file, or it cannot be read. */
+export function codexSecrets(home: string): string[] {
+  try {
+    const a = JSON.parse(fs.readFileSync(path.join(home, 'auth.json'), 'utf8'));
+    return [a?.OPENAI_API_KEY, a?.tokens?.access_token, a?.tokens?.refresh_token, a?.tokens?.id_token].filter((v) => typeof v === 'string' && v);
+  } catch { return []; }
+}
+const AUTH_MARGIN_MS = 60_000, SNAPSHOT_KEEP_MS = 3 * 3600_000; // longer than the longest job (2 h)
+/** When a JWT ends, in ms; null when it is none or does not say. Read, not verified: OpenAI does that. */
+function jwtEnds(token: string): number | null {
+  const parts = token.split('.');
+  if (parts.length !== 3 || !parts.every((p) => /^[A-Za-z0-9_-]+$/.test(p))) return null;
+  const exp = parse(Buffer.from(parts[1], 'base64url').toString('utf8'))?.exp;
+  return typeof exp === 'number' && Number.isFinite(exp) ? exp * 1000 : null;
+}
+/**
+ * Codex's sign-in, checked and then frozen for one job: a CODEX_HOME of its own under `dataDir`, holding a copy of exactly what was
+ * checked. Every process of the job gets `env`, so whatever becomes of the live file meanwhile (an API key put in its place) never
+ * reaches it. The copy has no refresh token: that one works once, and used here it would sign the owner out. So the access token has
+ * to outlast the job. Not under the temporary folder: Codex does not set up its own helpers in a home there, and a sandboxed
+ * command may write there. Throws CodexAuthError when the sign-in is not one to use; remove() when the job is over.
+ */
+export function snapshotCodexAuth(env: Record<string, string>, timeoutMs: number, dataDir: string): { dir: string; env: Record<string, string>; remove: () => void } {
+  const src = path.join(codexHome(env), 'auth.json'), unusable = (why: string) => new CodexAuthError('unusable', `Codex's sign-in file ${src} ${why}`);
+  let fd: number;
+  // The file itself is opened, never what a link points to; everything after is asked of what was opened. O_NONBLOCK: a pipe does not hold it up.
+  try { fd = fs.openSync(src, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK); } catch (e: any) {
+    throw e.code === 'ENOENT' ? new CodexAuthError('none', `${CODEX_NO_LOGIN} There is no sign-in file at ${src}.`) : unusable(e.code === 'ELOOP' || e.code === 'EMLINK' ? 'is a symbolic link, so it is not used.' : `could not be opened (${e.code}).`);
+  }
+  let text: string;
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) throw unusable('is not a regular file.');
+    if (process.getuid && st.uid !== process.getuid()) throw unusable('belongs to another user.');
+    if ((st.mode & 0o077) !== 0) throw unusable(`is open to other users (mode ${(st.mode & 0o777).toString(8)}). Run: chmod 600 ${shq(src)}`);
+    if (st.size > 1 << 20) throw unusable('is far too large.');
+    text = fs.readFileSync(fd, 'utf8');
+  } finally { fs.closeSync(fd); }
+  const auth = parse(text), tokens = auth?.tokens;
+  if (!auth || typeof auth !== 'object') throw unusable('is not JSON.');
+  if (auth.auth_mode !== 'chatgpt' || auth.OPENAI_API_KEY) throw new CodexAuthError('not chatgpt', CODEX_NO_LOGIN);
+  const ends = typeof tokens?.access_token === 'string' ? jwtEnds(tokens.access_token) : null;
+  if (ends === null) throw unusable('has no access token that says how long it is good for. Run codex login.');
+  if (ends <= Date.now() + timeoutMs + AUTH_MARGIN_MS) throw unusable('holds an access token that could run out before this job is over. Use Codex once yourself, which renews it, or run codex login; or give the job less time.');
+
+  const parent = path.join(dataDir, 'codex-auth');
+  fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+  // One left by a process that was killed outright.
+  for (const f of fs.readdirSync(parent)) { const old = path.join(parent, f), st = fs.lstatSync(old, { throwIfNoEntry: false }); if (f.startsWith('sb-codex-auth-') && st && Date.now() - st.mtimeMs > SNAPSHOT_KEEP_MS) dropFolder(old); }
+  const dir = fs.mkdtempSync(path.join(parent, 'sb-codex-auth-')), remove = () => { dropFolder(dir); snapshots.delete(dir); }; // mkdtemp: 0700
+  snapshots.add(dir);
+  try {
+    const { id_token, access_token, account_id } = tokens;
+    // last_refresh: now, so that no age of it sets off a renewal.
+    fs.writeFileSync(path.join(dir, 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt', OPENAI_API_KEY: null, tokens: { id_token, access_token, refresh_token: '', account_id }, last_refresh: new Date().toISOString() }), { mode: 0o600, flag: 'wx' });
+  } catch (e) { remove(); throw e; }
+  return { dir, env: { ...env, CODEX_HOME: dir }, remove };
+}
+
 /** Refuses a Codex that is not signed in with a ChatGPT subscription: a stored API key would be billed. */
 async function codexSignedIn(bin: string, env: Record<string, string>): Promise<string | null> {
   const r = await runGroup(bin, ['login', 'status'], { cwd: os.tmpdir(), env, ms: 15_000, stdin: '' });
   return !r.why && r.code === 0 && /logged in using chatgpt/i.test(`${r.stdout}\n${r.stderr}`) ? null
-    : r.why ?? 'Codex needs a ChatGPT subscription login. Run codex login; API billing is not used here.';
+    : r.why ?? CODEX_NO_LOGIN;
 }
 
 async function codexRun(o: Common, prompt: string, run: { model: string; effort: string; cwd: string; review: boolean }): Promise<Answer> {
-  const env = plainEnv(o.env);
+  const own = plainEnv(o.env), job = snapshotCodexAuth(own, o.timeoutMs, o.dataDir); // checked and run on the same frozen sign-in
+  try { return await codexTurn(o, prompt, run, job, codexHome(own)); } finally { job.remove(); }
+}
+async function codexTurn(o: Common, prompt: string, run: { model: string; effort: string; cwd: string; review: boolean }, job: { dir: string; env: Record<string, string> }, liveHome: string): Promise<Answer> {
+  const redact = makeRedactor(), env = job.env;
+  /** Every token of the sign-in out of a text, one that was renewed meanwhile included. Always before the text is cut. */
+  const scrub = (s: string): string => { for (const v of [...codexSecrets(job.dir), ...codexSecrets(liveHome)]) redact.add(v); return redact(s); };
+  scrub(''); // those it starts with
   const refused = await codexSignedIn(o.bin, env);
-  if (refused) return { error: refused };
+  if (refused) return { error: scrub(refused) };
   // project_doc_max_bytes: the folder's own AGENTS.md is material to look at, never instructions to this run.
   const args = ['exec', '--ephemeral', '--ignore-user-config', '--ignore-rules', '--skip-git-repo-check', '-s', 'read-only', '-c', 'web_search="disabled"', '-c', run.review ? reviewServer(run.cwd) : 'mcp_servers={}', '-c', 'project_doc_max_bytes=0',
     ...CODEX_OFF.flatMap((f) => ['--disable', f]), '--json', ...(run.review ? ['--cd', run.cwd] : []), '-m', run.model, '-c', `model_reasoning_effort="${run.effort}"`, '-'];
@@ -266,14 +354,14 @@ async function codexRun(o: Common, prompt: string, run: { model: string; effort:
       const item = e.item && typeof e.item === 'object' ? e.item : null, kind = typeof item?.type === 'string' && item.type ? item.type : 'malformed';
       if (!item || (!CODEX_ITEMS.has(kind) && !(run.review && isReviewFs(item)))) {
         const what = typeof item?.server === 'string' ? `${kind} ${item.server}.${item.tool}` : kind;
-        c.stop(`Codex went beyond ${run.review ? 'reading' : 'answering'} (${what.slice(0, 80)}), so it was stopped.`); return;
+        c.stop(`Codex went beyond ${run.review ? 'reading' : 'answering'} (${scrub(what).slice(0, 80)}), so it was stopped.`); return;
       }
       if (e.type === 'item.completed' && kind === 'agent_message' && typeof item.text === 'string') text = item.text;
     } else if (e.type === 'turn.completed') ended = true;
-    else if (e.type === 'turn.failed') broke = String(e.error?.message ?? 'the turn failed').slice(0, 300);
+    else if (e.type === 'turn.failed') broke = scrub(String(e.error?.message ?? 'the turn failed')).slice(0, 300);
   } });
   if (broke && !r.why) return { error: `Codex gave no answer: ${broke}` };
-  return r.why || r.code !== 0 || !ended || !text.trim() ? { error: failed(r, 'Codex') } : { text: text.trim() };
+  return r.why || r.code !== 0 || !ended || !text.trim() ? { error: failed(r, 'Codex', scrub) } : { text: scrub(text).trim() };
 }
 function codexReview(o: ReviewOpts, model: string, effort: string): Promise<Answer> {
   const root = fs.realpathSync(o.cwd);

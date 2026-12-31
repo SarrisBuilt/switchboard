@@ -715,8 +715,9 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
         return {
           setups: crew.setups.list().map((s) => ({ name: s.name, runs_on: s.boss, model: s.model, effort: s.effort, when_to_use: s.notes, has_extra_instruction: !!s.prompt })),
           claude_available: claude,
-          workers: [{ who: 'claude', does: 'Writes code and nothing else, unless its task explicitly asks for a read-only review. Its model and effort come from the hub\'s own settings, never from a setup.', ...coder }],
-          also: `Astra is not a worker chat: reach it through the codex tools (codex_review, codex_run, codex_second_opinion).${claude ? '' : ` Without Claude, write the code yourself or with your own subagents. Reviews, plan checks and fact checks go to Astra, or, with no Codex either, to: node ${FRESH_REVIEW} --provider gemini`}`,
+          workers: [{ who: 'claude', does: 'Writes code and nothing else: reviews never go to a worker. Its model and effort come from the hub\'s own settings, never from a setup.', ...coder }],
+          also: `Astra is not a worker chat: reach it through the codex tools (codex_review, codex_run, codex_second_opinion). ${claude ? `When this chat has no codex tools, reviews, plan checks and fact checks go to a fresh, read-only Claude Opus pass, never to a worker: node ${FRESH_REVIEW} --provider claude --kind <plan|code|fact> --cwd <folder>`
+            : `Without Claude, write the code yourself or with your own subagents. Reviews, plan checks and fact checks go to Astra, or, with no Codex either, to: node ${FRESH_REVIEW} --provider gemini --kind <plan|code|fact> --cwd <folder>`}`,
         };
       }
       case 'start_worker': {

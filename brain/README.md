@@ -42,7 +42,7 @@ It never follows a symlink. When `~/.claude`, its `rules` folder, or a file it w
 
 **2. Put them to use.**
 
-- **No `~/.claude/CLAUDE.md` yet:** `mv -n ~/.claude/CLAUDE.switchboard-brain.md ~/.claude/CLAUDE.md`
+- **No `~/.claude/CLAUDE.md` yet:** say yes when `npm run setup` offers to activate them, or by hand: `mv -n ~/.claude/CLAUDE.switchboard-brain.md ~/.claude/CLAUDE.md`
 - **You already have one:** open both and copy over the sections you want. Take the last line, the `@/absolute/path/to/switchboard/brain/fleet/constitution.md` import, as it is and alone on its line.
 
 **3. Fit the policy to your accounts.** Edit the models in `fleet/model-policy.json` to ones you can use, then run the checks under Verify. Your edits live in this clone: keep them on a branch of your own, or copy this folder elsewhere, install from the copy, and point the settings below at it.

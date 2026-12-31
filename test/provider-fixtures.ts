@@ -1,3 +1,7 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
 export const claude = String.raw`#!/usr/bin/env node
 import fs from 'node:fs'; import readline from 'node:readline'; import crypto from 'node:crypto';
 const out = e => process.stdout.write(JSON.stringify(e)+'\n');
@@ -116,3 +120,16 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
 export const judgeHead = `if (process.argv[2] === 'auth') { console.log(JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' })); process.exit(0); }
 const answer = (result, is_error = false) => { for (const e of [{ type: 'system', subtype: 'init', tools: [], mcp_servers: [] }, { type: 'result', subtype: 'success', is_error, result }]) console.log(JSON.stringify(e)); };
 `;
+
+/** A ChatGPT access token as Codex keeps one: three base64url parts, and when it ends. Long, as real ones are. */
+export const codexToken = (endsAt = Date.now() + 86400_000) => [{ alg: 'RS256' }, { exp: Math.floor(endsAt / 1000), jti: crypto.randomBytes(900).toString('hex') }, crypto.randomUUID()].map((x) => Buffer.from(JSON.stringify(x)).toString('base64url')).join('.');
+/** What Codex's auth.json holds for a ChatGPT sign-in. */
+export const codexAuth = (more: object = {}, tokens: object = {}) => ({ auth_mode: 'chatgpt', OPENAI_API_KEY: null, tokens: { id_token: codexToken(), access_token: codexToken(), refresh_token: 'refresh-token-of-the-owner', account_id: 'account', ...tokens }, last_refresh: '2026-12-01T00:00:00Z', ...more });
+/** Signs the stand-in for Codex in, in that home folder. Gives back where the file is. */
+export function codexSignIn(home: string, auth: unknown = codexAuth(), mode = 0o600): string {
+  const file = path.join(home, '.codex', 'auth.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.rmSync(file, { force: true });
+  fs.writeFileSync(file, typeof auth === 'string' ? auth : JSON.stringify(auth)); fs.chmodSync(file, mode);
+  return file;
+}

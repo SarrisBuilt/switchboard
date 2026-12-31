@@ -9,6 +9,7 @@ import { execFile } from 'node:child_process';
 import { config, projectDirFor } from './config.ts';
 import { CODEX_DEFAULT_MODEL, isBoss, journalPath, quotaFailure, readProviderState, sessionBoss, type Boss } from './provider-state.ts';
 import { loginEnv } from './env.ts';
+import { ownCodexServer } from './provider.ts';
 import { UserError } from './errors.ts';
 import { assertSocketPathFits, ensureSafeRunDir, resolveLauncher, spawnDetached } from './platform.ts';
 import { owners, prefs, compactState, meta } from './db.ts';
@@ -168,6 +169,11 @@ export function buildClaudeLaunch(id: string, opts: StartOpts, extra: { args: st
   const mixedParent = opts.fork && fs.existsSync(journalPath(config.dataDir, opts.fork.from)) ? opts.fork : null;
   const council = isWorker ? null : crew.councilServer(id);
   const chatBoss = sessionBoss(readProviderState(config.dataDir, id));
+  // Codex as a tool: for Claude and Gemini only, never a worker, and never over a codex server the owner set up (provider.ts ownCodexServer).
+  const codexTool = isWorker || chatBoss === 'codex' ? null : crew.codexMcpServer(opts.cwd);
+  const sessionVars = { ...login, ...extra.env };
+  const claudeTools = { ...(council ? { council } : {}),
+    ...(codexTool && chatBoss === 'claude' && !ownCodexServer('claude', sessionVars.HOME || config.home, opts.cwd, sessionVars) ? { codex: codexTool } : {}) };
   const persona = hasPersona() ? { hook: PERSONA_HOOK, name: chatBoss === 'codex' ? config.codexName : config.geminiName, swearFile: SWEAR_FILE, ...(chatBoss === 'codex' ? { boss: chatBoss } : {}) } : undefined;
   const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
     '--include-partial-messages', '--replay-user-messages',
@@ -177,8 +183,8 @@ export function buildClaudeLaunch(id: string, opts: StartOpts, extra: { args: st
     ...(mixedParent ? ['--session-id', id] : opts.fork ? ['--resume', opts.fork.from, '--fork-session', '--session-id', id, '--resume-session-at', opts.fork.at]
       : opts.resume ? ['--resume', id] : ['--session-id', id]),
     ...(opts.name ? ['--name', opts.name] : []),
-    // The council's tools, beside whatever tool servers Claude is set up with.
-    ...(council ? ['--mcp-config', JSON.stringify({ mcpServers: { council } })] : []),
+    // The council's tools, and Codex's where it is turned on, beside whatever tool servers Claude is set up with.
+    ...(Object.keys(claudeTools).length ? ['--mcp-config', JSON.stringify({ mcpServers: claudeTools })] : []),
     // A Codex chat reads its model and effort from these flags, so Claude's defaults stay out of them.
     ...(isWorker ? stripWorkerOverrides(config.claudeArgs) : chatBoss === 'codex' ? [] : config.claudeArgs),
     // Per-session choices last, so they win over instance-wide defaults.
@@ -198,7 +204,7 @@ export function buildClaudeLaunch(id: string, opts: StartOpts, extra: { args: st
       ...(mixedParent ? { seed: { file: journalPath(config.dataDir, mixedParent.from), at: mixedParent.at } } : {}) },
     // A chat made while the master switch was on Gemini, or that called it by name (http.ts 'new'): Google's tool runs it, never Claude.
     ...(chatBoss === 'gemini'
-      ? { gemini: { name: config.geminiName, persona, bin: config.geminiBin, model: config.geminiModel, rules: config.geminiRules, bridge: config.claudeBridge, ids: crew.gemini.ids(), council,
+      ? { gemini: { name: config.geminiName, persona, bin: config.geminiBin, model: config.geminiModel, rules: config.geminiRules, bridge: config.claudeBridge, ids: crew.gemini.ids(), council, codex: codexTool,
           // Google Workspace and Asana: never for a worker (crew.ts workspaceServers).
           workspace: crew.workspaceServers(id),
           extra: p?.setup_prompt ? crew.setupNote(p.setup_prompt) : '',

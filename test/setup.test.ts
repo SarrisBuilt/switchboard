@@ -34,7 +34,10 @@ test('--check and --dry-run end well and change nothing on disk', () => {
   assert.match(dry.stdout, /Claude Code: already installed/);
   assert.ok(dry.stdout.includes(`Model policy: offer to link ${root}/brain/fleet/lib/resolve-policy.mjs`));
   assert.match(dry.stdout, /Standing rules: offer to run: node brain\/install\.mjs/);
-  assert.match(dry.stdout, /\.env: add SB_CLAUDE_BIN(, SB_\w+)*, SB_POLICY_RESOLVER\./);
+  assert.match(dry.stdout, /\.env: add SB_CLAUDE_BIN(, SB_\w+)*, SB_POLICY_RESOLVER, SB_ROUTER_CMD, SB_PROGRESS_CMD, SB_FILING_CMD(, SB_CODEX_MCP)?\./);
+  assert.match(dry.stdout, /offer to add SB_ROUTER_CMD, SB_PROGRESS_CMD, SB_FILING_CMD, answered by the bundled model policy/);
+  assert.match(dry.stdout, /as you have none/);
+  assert.match(check.stdout, /Automatic +off \(SB_ROUTER_CMD/); assert.match(check.stdout, /Codex as a tool +off \(SB_CODEX_MCP\)/);
   assert.match(dry.stdout, /npm run build/);
   assert.deepEqual(disk(), before);
   assert.equal(fs.existsSync(ran), false, 'no program was started');
@@ -49,7 +52,7 @@ test('what is there is found, a secret in .env is not shown, and settings alread
   assert.match(check.stdout, /Standing rules +written, not in use yet: .*CLAUDE\.switchboard-brain\.md/);
   assert.match(check.stdout, /SB_CLAUDE_BIN, SB_SECRET/);
   assert.ok(!(check.stdout + dry.stdout).includes('hush-hush'));
-  assert.match(dry.stdout, /\.env: add (SB_GEMINI_BIN, |SB_CODEX_BIN, )*SB_POLICY_RESOLVER\./);
+  assert.match(dry.stdout, /\.env: add (SB_GEMINI_BIN, |SB_CODEX_BIN, )*SB_POLICY_RESOLVER, SB_ROUTER_CMD/);
   assert.deepEqual(disk(), before);
   // Linked, and the constitution imported by the owner's own rules: both are kept.
   fs.appendFileSync(env, `SB_POLICY_RESOLVER=${policy}\n`); fs.writeFileSync(path.join(rules, 'CLAUDE.md'), `Mine.\n@${root}/brain/fleet/constitution.md\n`);
@@ -212,7 +215,7 @@ test('with Gemini and Codex but no Claude, setup asks who gets new chats, and ke
   for (const out of [check, dry]) assert.match(out, /^Without Claude Code, no Claude chat or worker can run\. Gemini and Codex write code themselves/m);
   assert.match(check, /New chats go to +not chosen yet: Claude is not installed, so setup will ask Gemini or Codex \(default gemini\) and set SB_DEFAULT_BOSS$/m);
   assert.match(dry, /ask which boss they start with, Gemini or Codex \(default gemini\)/);
-  assert.match(dry, /\.env: add .*SB_DEFAULT_BOSS\./);
+  assert.match(dry, /\.env: add .*SB_DEFAULT_BOSS,/);
 
   for (const [answers, want] of [[[''], 'gemini'], [['codex'], 'codex'], [['G'], 'gemini'], [['claude', 'c'], 'codex']] as const) { // anything else is asked again
     fs.rmSync(dotenv, { force: true });
@@ -240,6 +243,131 @@ test('with Gemini and Codex but no Claude, setup asks who gets new chats, and ke
     assert.equal(boss(), null);
   }
   assert.equal(fs.existsSync(ran), false, 'no program was started');
+});
+
+/** A clone, a home and a PATH of its own holding stand-ins for `tools`, and the real wizard in it: `answer` says what is typed at each question (nothing = the default). */
+function clone(name: string, tools: string[]) {
+  const at = path.join(dir, name), copy = path.join(at, 'switchboard'), script = path.join(copy, 'scripts', 'setup.mjs'), own = path.join(at, 'home'), bins = path.join(at, 'bin'), claude = path.join(own, '.claude');
+  for (const d of ['scripts', 'server', 'gemini', 'codex', 'brain']) fs.cpSync(path.join(REPO, d), path.join(copy, d), { recursive: true });
+  fs.writeFileSync(script, fs.readFileSync(script, 'utf8').replace(", '/opt/homebrew/bin', '/usr/local/bin']", ']')); // as above: only what this test puts there
+  fs.mkdirSync(path.join(copy, 'web', 'dist'), { recursive: true }); fs.writeFileSync(path.join(copy, 'web', 'dist', 'index.html'), ''); // built already
+  for (const d of [own, bins]) fs.mkdirSync(d);
+  for (const t of [...tools, 'sudo', 'apt', 'dnf']) fs.writeFileSync(path.join(bins, t), `#!/bin/sh\necho ${t} "$@" >> '${ran}'\n`, { mode: 0o755 });
+  const env = { HOME: own, PATH: bins, SB_LAUNCHER: 'detached' };
+  const wizard = async (answer: (question: string) => string | undefined, more: Record<string, string> = {}) => {
+    const child = spawn(process.execPath, ['--import', 'data:text/javascript,process.stdin.isTTY=process.stdout.isTTY=true', script], { env: { ...env, ...more }, timeout: 30_000 });
+    let out = '', seen = 0; const asked: string[] = [];
+    child.stdout.setEncoding('utf8').on('data', (s) => {
+      out += s.replace(/\x1b\[\d*[A-Z]/g, ''); // the prompt moves the cursor about
+      if (!/\[(?:Y\/n|y\/N|gemini)\] $|\(Enter for "the operator"\) $/.test(out.slice(seen))) return;
+      const q = out.slice(seen).trimEnd().split('\n').pop()!; seen = out.length; asked.push(q);
+      child.stdin.write(`${answer(q) ?? ''}\n`);
+    });
+    const [code] = await once(child, 'close');
+    assert.equal(code, 0, out);
+    return { out, asked };
+  };
+  const files = () => [copy, own].flatMap((d) => fs.readdirSync(d, { recursive: true, withFileTypes: true }).map((e) => { const f = path.join(e.parentPath, e.name); return [f, e.isFile() ? `${fs.statSync(f).mtimeMs} ${fs.readFileSync(f, 'base64')}` : 'other']; }));
+  const look = (mode: string, more: Record<string, string> = {}) => {
+    const before = files(), r = spawnSync(process.execPath, [script, mode], { encoding: 'utf8', input: '', env: { ...env, ...more } });
+    assert.equal(r.status, 0, r.stderr); assert.deepEqual(files(), before, `${mode} changed nothing`);
+    return r.stdout;
+  };
+  return { copy, own, bins, wizard, look, dotenv: path.join(copy, '.env'), rules: path.join(claude, 'CLAUDE.md'), staged: path.join(claude, 'CLAUDE.switchboard-brain.md'), sheet: (b: string) => path.join(own, '.config', 'switchboard', `${b}-rules.md`) };
+}
+/** No to signing in: the stand-ins would only leave a trace. Everything else at its default. */
+const defaults = (q: string) => (/sign in now/.test(q) ? 'n' : undefined);
+const ACTIVATE = /^No ~\/\.claude\/CLAUDE\.md exists yet\. Activate the starter standing rules now\? \[Y\/n\]$/, AUTO = /^Enable automatic chat routing, quiet-chat progress checks, and topic filing via the bundled model policy\? \[Y\/n\]$/,
+  MCP = /^Enable the bundled Codex MCP server so Claude and Gemini chats can call codex_review and codex_run\? \[Y\/n\]$/;
+const JOBS = { SB_ROUTER_CMD: 'chat_router', SB_PROGRESS_CMD: 'chat_progress', SB_FILING_CMD: 'chat_filer' };
+
+test('a new home that says yes to everything: the rules are in use before the sheets are written, and the settings work', async () => {
+  const c = clone('all-yes', ['claude', 'agy', 'codex']), dry = c.look('--dry-run');
+  assert.match(dry, /Codex as a tool in chats Claude or Gemini runs: offer to add SB_CODEX_MCP=1\./);
+  assert.match(dry, /\.env: add .*SB_ROUTER_CMD, SB_PROGRESS_CMD, SB_FILING_CMD, SB_CODEX_MCP\./);
+  const { out, asked } = await c.wizard(defaults);
+  for (const q of [ACTIVATE, AUTO, MCP]) assert.equal(asked.filter((a) => q.test(a)).length, 1, `${q}\n${out}`);
+  const rules = fs.readFileSync(c.rules, 'utf8');
+  assert.ok(rules.includes(`@${c.copy}/brain/fleet/constitution.md`) && !fs.existsSync(c.staged));
+  assert.ok(out.includes(`${c.rules} (active)`), out);
+  for (const b of ['gemini', 'codex']) {
+    const sheet = fs.readFileSync(c.sheet(b), 'utf8');
+    assert.doesNotMatch(sheet, /\(none written yet\)/, b);
+    assert.ok(sheet.includes('The operator is the operator.') && sheet.includes(fs.readFileSync(path.join(c.copy, 'brain/fleet/constitution.md'), 'utf8').trim().split('\n').pop()!), `${b}: rules and constitution, whole`);
+  }
+  const { parseDotenv } = await import('../server/dotenv.ts');
+  const set = parseDotenv(fs.readFileSync(c.dotenv, 'utf8')), resolver = `${c.copy}/brain/fleet/lib/resolve-policy.mjs`;
+  assert.deepEqual([set.SB_POLICY_RESOLVER, set.SB_CODEX_MCP], [resolver, '1']);
+  for (const [k, job] of Object.entries(JOBS)) {
+    assert.equal(set[k], `${fs.realpathSync(process.execPath)} ${resolver} mechanical ${job}`);
+    const [cmd, ...args] = set[k].split(/\s+/), r = spawnSync(cmd, args, { encoding: 'utf8' }); // as the server runs it
+    assert.ok(JSON.parse(r.stdout).model, `${k}: ${r.stderr}`);
+  }
+  // Again: all of it is there, so none of it is asked.
+  const kept = fs.readFileSync(c.dotenv, 'utf8'), again = await c.wizard(defaults);
+  for (const q of [ACTIVATE, AUTO, MCP]) assert.ok(!again.asked.some((a) => q.test(a)), again.out);
+  assert.deepEqual([fs.readFileSync(c.dotenv, 'utf8'), fs.readFileSync(c.rules, 'utf8')], [kept, rules]);
+  assert.match(c.look('--check'), /Automatic +on: SB_ROUTER_CMD, SB_PROGRESS_CMD, SB_FILING_CMD\n +Codex as a tool +on,/);
+  assert.equal(fs.existsSync(ran), false, 'no program was started');
+});
+
+test('a no leaves each of them out, and what is set already, in .env or the environment, is neither asked about nor changed', async () => {
+  const c = clone('some-no', ['claude', 'codex']);
+  const no = (q: string) => (ACTIVATE.test(q) || AUTO.test(q) || MCP.test(q) ? 'n' : defaults(q));
+  const { asked, out } = await c.wizard(no);
+  assert.equal(asked.filter((q) => ACTIVATE.test(q) || AUTO.test(q) || MCP.test(q)).length, 3, out);
+  assert.deepEqual([fs.existsSync(c.rules), fs.existsSync(c.staged)], [false, true]);
+  assert.ok(out.includes(`mv -n ${c.staged} ${c.rules}`));
+  assert.doesNotMatch(fs.readFileSync(c.dotenv, 'utf8'), /SB_(ROUTER|PROGRESS|FILING)_CMD|SB_CODEX_MCP/);
+
+  // One of the owner's own, one turned off by hand, one in the environment: only the fourth is added.
+  const mine = 'SB_ROUTER_CMD=/mine judge\nSB_CODEX_MCP=\n';
+  fs.writeFileSync(c.dotenv, mine);
+  assert.match(c.look('--dry-run', { SB_PROGRESS_CMD: '' }), /offer to add SB_FILING_CMD, answered/);
+  const more = await c.wizard(defaults, { SB_PROGRESS_CMD: '' }), now = fs.readFileSync(c.dotenv, 'utf8');
+  assert.ok(now.startsWith(mine) && now.includes('mechanical chat_filer"\n'), now);
+  assert.doesNotMatch(now, /SB_PROGRESS_CMD|chat_router/); assert.equal(now.match(/SB_CODEX_MCP/g)!.length, 1);
+  assert.ok(!more.asked.some((q) => MCP.test(q)));
+
+  // A policy of the owner's own may not know these jobs, and Codex alone has nobody to be a tool for.
+  fs.writeFileSync(c.dotenv, 'SB_POLICY_RESOLVER=/mine/resolver.mjs\n'); fs.rmSync(path.join(c.bins, 'claude'));
+  assert.doesNotMatch(c.look('--dry-run'), /SB_ROUTER_CMD|SB_CODEX_MCP/);
+  const alone = await c.wizard(defaults);
+  assert.ok(!alone.asked.some((q) => AUTO.test(q) || MCP.test(q)), alone.out);
+  assert.equal(fs.existsSync(ran), false, 'no program was started');
+});
+
+test('activating the rules never takes the place of a CLAUDE.md, a link included, not even one that turns up while it asks', async () => {
+  const c = clone('own-rules', ['agy', 'codex']);
+  const yes = (put?: () => void) => (q: string) => { if (ACTIVATE.test(q)) { put?.(); return 'y'; } return /Write them again/.test(q) ? 'y' : defaults(q); };
+  for (const [what, put, is] of [
+    ['a file', () => fs.writeFileSync(c.rules, 'Mine.\n'), () => fs.readFileSync(c.rules, 'utf8') === 'Mine.\n'],
+    ['a link to nowhere', () => fs.symlinkSync(path.join(c.own, 'nowhere'), c.rules), () => fs.readlinkSync(c.rules) === path.join(c.own, 'nowhere') && !fs.existsSync(path.join(c.own, 'nowhere'))],
+  ] as [string, () => void, () => boolean][]) {
+    // It turns up between the question and the answer.
+    const { out } = await c.wizard(yes(put));
+    assert.ok(is(), what); assert.match(out, /Not activated: something is at .*CLAUDE\.md by now\./, what); assert.match(out, /To use them, copy the sections you want into/, what);
+    const staged = fs.readFileSync(c.staged, 'utf8');
+    assert.ok(staged.includes('@'));
+    // It was there from the start: nothing is asked, and the rules written before are still there.
+    const later = await c.wizard(yes());
+    assert.ok(is() && !later.asked.some((q) => ACTIVATE.test(q)), later.out);
+    assert.equal(fs.readFileSync(c.staged, 'utf8'), staged, what);
+    if (what !== 'a file') assert.match(later.out, /CLAUDE\.md is a symlink\. Nothing was changed/);
+    fs.rmSync(c.rules);
+  }
+  assert.equal(fs.existsSync(ran), false, 'no program was started');
+});
+
+test('on Linux it says when the council has no bwrap, how to get it, and never gets it itself', { skip: process.platform !== 'linux' }, async () => {
+  const says = /bubblewrap \(bwrap\) is not installed\. The 3-seat council needs it.*\n\n +sudo apt install bubblewrap\n +sudo dnf install bubblewrap\n/;
+  const no = (q: string) => (q.startsWith('What should') ? '' : 'n');
+  for (const [tools, warns] of [[['agy'], true], [['codex'], true], [['claude'], false], [['claude', 'codex', 'bwrap'], false]] as const) {
+    const { out } = await clone(`bwrap-${tools.join('-')}`, [...tools]).wizard(no);
+    assert.equal(says.test(out), warns, `${tools}\n${out}`);
+    if (warns) assert.ok(out.indexOf('bubblewrap') < out.indexOf('2. Signing in'));
+  }
+  assert.equal(fs.existsSync(ran), false, 'sudo least of all');
 });
 
 test('a flag it does not know, or no terminal to ask in, stops it before anything', () => {

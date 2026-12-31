@@ -138,7 +138,7 @@ test('the launch passes them only inside the Gemini branch, and the Gemini runne
   assert.match(engine.slice(engine.indexOf("...(chatBoss === 'codex' ? { codex:")), /workspace: crew\.workspaceServers\(id\)/);
   assert.equal(engine.match(/crew\.workspaceServers\(/g)?.length, 2, 'nowhere else');
   const provider = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'server', 'provider.ts'), 'utf8');
-  assert.match(provider, /acpServers\([^)]*g\.council, g\.workspace\)/);
+  assert.match(provider, /acpServers\([^)]*g\.council, g\.workspace, g\.codex\)/);
 });
 
 // ---- What the Google tool does with a protected owner or guest (scripts/google-mcp.mjs) ----

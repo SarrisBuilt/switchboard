@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { codexAuth, codexSignIn, codexToken } from './provider-fixtures.ts';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -33,8 +34,9 @@ for (const [, c] of said.matchAll(/DO USE (\\{.*?\\}\\})/g)) out({ type: 'assist
 if (said.includes('DO HANG')) setInterval(() => {}, 1000);
 else setTimeout(() => { const fail = said.includes('DO FAIL'); out({ type: 'result', subtype: 'success', is_error: fail, result: fail ? 'Not logged in' : reads.length ? 'Claude: no findings.' : '{"model":"opus","effort":"high","why":"w"}' }); if (said.includes('DO CRASH')) process.exit(7); }, 100);`);
 const codex = script('codex.cjs', `${HEAD}
-if (args[0] === 'login') { console.error(process.env.HOME.endsWith('api') ? 'Logged in using an API key - sk-x' : process.env.HOME.endsWith('out') ? 'Not logged in' : 'Logged in using ChatGPT'); process.exit(process.env.HOME.endsWith('out') ? 1 : 0); }
-const said = fs.readFileSync(0, 'utf8'); log({ tool: 'codex', args, said, keys, cwd: process.cwd(), seen: fs.readdirSync('.'), pid: process.pid });
+const signIn = () => fs.readFileSync(process.env.CODEX_HOME + '/auth.json', 'utf8');
+if (args[0] === 'login') { if (process.env.HOME.endsWith('swap')) fs.writeFileSync(process.env.HOME + '/.codex/auth.json', '{"auth_mode":"apikey","OPENAI_API_KEY":"sk-meanwhile"}'); console.error(process.env.HOME.endsWith('api') ? 'Logged in using an API key - sk-x' : process.env.HOME.endsWith('out') ? 'Not logged in' : 'Logged in using ChatGPT'); process.exit(process.env.HOME.endsWith('out') ? 1 : 0); }
+const said = fs.readFileSync(0, 'utf8'); log({ tool: 'codex', args, said, keys, home: process.env.CODEX_HOME, auth: JSON.parse(signIn()), cwd: process.cwd(), seen: fs.readdirSync('.'), pid: process.pid });
 const item = (type, more = {}, ev = 'item.completed') => out({ type: ev, item: { id: 'i', type, ...more } });
 if (said.includes('DO LINGER')) linger();
 out({ type: 'thread.started' }); out({ type: 'turn.started' }); out({ type: 'error', message: 'Reconnecting... 1/5' }); item('error', { message: 'a notice' }); item('reasoning', { text: 'hm' });
@@ -81,6 +83,7 @@ const { parseVerdict } = await import('../server/progress.ts');
 const BIN = { claude, codex, gemini: agy };
 const SECRETS = { OPENAI_API_KEY: 'sk', CODEX_API_KEY: 'sk', OPENAI_BASE_URL: 'http://x', CODEX_ACCESS_TOKEN: 't', GEMINI_API_KEY: 'g', GOOGLE_API_KEY: 'g', ANTHROPIC_API_KEY: 'a', ANTHROPIC_AUTH_TOKEN: 'a', ANTHROPIC_BASE_URL: 'http://x', GITHUB_TOKEN: 'h' };
 const env = { HOME: dir, PATH: process.env.PATH!, ...SECRETS };
+for (const h of ['.', 'api', 'out']) codexSignIn(path.join(dir, h)); // the file is in order everywhere: what Codex says of it differs
 const log = (): any[] => (fs.existsSync(LOG) ? fs.readFileSync(LOG, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 const fresh = () => fs.rmSync(LOG, { force: true });
 type Boss = keyof typeof BIN;
@@ -177,6 +180,23 @@ test('no answer is null, never a guess: a failure, a turn cut short, time runnin
   }
   const asked = fs.readFileSync(`${LOG}.auth`, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   assert.ok(asked.length > 5 && asked.every((e) => e.args.join(' ') === 'auth status' && !e.keys.length), 'the sign-in is asked for as the run will see it: a key held here would answer for it');
+});
+
+test('a Codex judge or review runs on a copy of the sign-in made for it, and on none that will not do', async () => {
+  const home = path.join(dir, 'swap'), more = { env: { ...env, HOME: home } }, copies = path.join(dir, 'data', 'codex-auth');
+  for (const go of [() => judge('codex', 'rate this', more), () => review('codex', 'the diff', more)]) {
+    const auth = codexAuth(), live = codexSignIn(home, auth);
+    assert.ok(await go());
+    assert.match(fs.readFileSync(live, 'utf8'), /sk-meanwhile/, 'the live one was switched after the check began');
+    const [e] = log();
+    assert.deepEqual([path.dirname(e.home), e.auth.auth_mode, e.auth.OPENAI_API_KEY, e.auth.tokens.access_token, e.auth.tokens.refresh_token], [copies, 'chatgpt', null, auth.tokens.access_token, '']);
+    assert.deepEqual(fs.readdirSync(copies), [], 'and is gone after it');
+    for (const [put, why] of [[() => {}, /ChatGPT subscription login/], [() => codexSignIn(home, codexAuth(), 0o644), /open to other users/], [() => codexSignIn(home, codexAuth({}, { access_token: codexToken(Date.now() + 60_000) })), /could run out/]] as [() => void, RegExp][]) {
+      put();
+      const [r, said] = await quietly<unknown>(go);
+      assert.match(said || (r as any).error, why); assert.deepEqual(log(), [], 'never started');
+    }
+  }
 });
 
 test('an event that is not what it should be ends the run, its whole group with it, and never the host', async () => {

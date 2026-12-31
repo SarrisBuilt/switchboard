@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { ProviderRunner } from '../server/provider.ts';
+import { defaultBin } from '../server/platform.ts';
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-fallback-smoke-'));
 const fake = path.join(dir, 'quota-claude');
 const source = path.join(dir, 'claude.jsonl');
@@ -14,7 +15,7 @@ rl.on('line', s => { const e=JSON.parse(s); if(e.type==='user') console.log(JSON
 `, { mode: 0o700 });
 const id = crypto.randomUUID();
 const runner = new ProviderRunner({ id, cwd: dir, bin: fake, args: [], env: { ...process.env },
-  fallback: { enabled: true, dataDir: dir, source, codexBin: path.join(os.homedir(), '.local/bin/codex'), mode: 'manual' } });
+  fallback: { enabled: true, dataDir: dir, source, codexBin: process.env.SB_CODEX_BIN || defaultBin('codex', os.homedir()), mode: 'manual' } });
 let errorTail = '';
 runner.on('stderr', s => { errorTail = (errorTail + s).slice(-2500); });
 const result = new Promise((resolve, reject) => {

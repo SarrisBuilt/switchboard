@@ -20,6 +20,15 @@ export function findOnPath(name: string, dirs = (process.env.PATH ?? '').split(p
   return null;
 }
 
+/**
+ * Where one of the AI tools is when no setting says so: on the PATH, else where the installers put things, which a service
+ * manager's short PATH leaves out. Found nowhere, it is the place Claude's own installer uses, so a message can name one.
+ */
+export function defaultBin(name: string, home = os.homedir(), dirs = (process.env.PATH ?? '').split(path.delimiter)): string {
+  const own = path.join(home, '.local/bin');
+  return findOnPath(name, [...dirs, own, path.join(home, '.npm-global/bin'), '/opt/homebrew/bin', '/usr/local/bin']) ?? path.join(own, name);
+}
+
 /** Can this command be started: a path to an executable file, or a bare name on the PATH? */
 export function isRunnable(bin: string): boolean {
   if (!bin) return false;

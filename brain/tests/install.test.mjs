@@ -6,7 +6,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { install } from '../install.mjs';
+import { activate, install } from '../install.mjs';
 
 const BRAIN = resolve(import.meta.dirname, '..');
 const RULES = ['ai-providers.md', 'concurrency-locks.md', 'db-tables.md', 'lean-code.md'];
@@ -41,6 +41,28 @@ test('install adds the rules with their checksums and fills in the template; und
   assert.equal(h.run('--undo').status, 0);
   assert.deepEqual([readdirSync(h.rules), existsSync(h.ledger)], [[], false]);
   assert.match(h.run('--undo').stdout, /nothing removed/);
+});
+
+test('activate makes the written rules the ones in use, and never takes the place of anything', (t) => {
+  const noLinks = (code) => () => { throw Object.assign(new Error(code), { code }); };
+  for (const link of [undefined, noLinks('EXDEV'), noLinks('EPERM')]) {
+    const h = home(t), own = join(h.c, 'CLAUDE.md'), out = join(h.c, 'CLAUDE.switchboard-brain.md');
+    install(h.dir, 'Ada');
+    const text = readFileSync(out, 'utf8');
+    // Something is there by now: a file, or a link, one that leads nowhere included. Both stay as they are.
+    for (const put of [() => writeFileSync(own, 'mine'), () => symlinkSync(join(h.dir, 'nowhere'), own), () => { writeFileSync(join(h.dir, 'elsewhere'), 'mine'); symlinkSync(join(h.dir, 'elsewhere'), own); }]) {
+      put();
+      const before = tree(h.dir);
+      assert.throws(() => activate(h.dir, link), { code: 'EEXIST' });
+      assert.deepEqual(tree(h.dir), before);
+      rmSync(own);
+    }
+    activate(h.dir, link);
+    assert.deepEqual([readFileSync(own, 'utf8'), lstatSync(own).isFile(), existsSync(out)], [text, true, false]);
+  }
+  const h = home(t); install(h.dir, 'Ada');
+  assert.throws(() => activate(h.dir, noLinks('EIO')), { code: 'EIO' }, 'any other fault is not worked around');
+  assert.equal(existsSync(join(h.c, 'CLAUDE.md')), false);
 });
 
 test('files that were there before stay as they are, through install and undo, and CLAUDE.md is backed up', (t) => {

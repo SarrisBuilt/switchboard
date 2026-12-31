@@ -46,9 +46,11 @@ Runs on **macOS**, **Linux** (with or without systemd) and **Windows through WSL
     npm start
 
 `npm run setup` looks for the command line tools, offers to install the missing ones with their
-makers' own commands and to sign you in, offers to put the bundled brain (`brain/`) to use, writes `.env`
-and builds the page. It asks before every install, sign-in and build, and running it again keeps what is there.
-Your own `~/.claude/CLAUDE.md` is never overwritten: the new rules are written beside it.
+makers' own commands and to sign you in, offers to put the bundled brain (`brain/`) to use, offers the automatic
+features and the Codex tool server, writes `.env` and builds the page. On Linux it says so when the council's
+`bwrap` is missing. It asks before every install, sign-in and build, and running it again keeps what is there.
+Your own `~/.claude/CLAUDE.md` is never overwritten: the new rules are written beside it, and only when you have
+none does setup offer to make them the ones in use.
 `npm run setup -- --check` only reports what is on this computer; `npm run setup -- --dry-run` shows
 what setup would do. Neither changes anything.
 
@@ -60,6 +62,7 @@ chats) and `codex` (signed in with a ChatGPT plan: Codex-run chats, reviews, quo
 
 **Settings** come from the environment, or from a `.env` file at the top of this folder: `KEY=VALUE`
 lines, `#` comments, quotes where a value needs them. What the environment already has wins.
+[`.env.example`](.env.example) lists the main ones.
 `SB_NO_DOTENV=1` leaves the file unread (`npm test` sets it, so your settings never reach a test).
 
 ### Starting with one provider
@@ -101,12 +104,29 @@ Glob pass a hook first, Codex has no shell and reads through a small read-only s
 (`scripts/lib/review-fs-mcp.mjs`), and Gemini's `read_file` passes a gate. A `.env` inside that folder can be read, so
 point `--cwd` at what should be looked at.
 
-**Codex in a Gemini-run chat is optional.** There it reviews code and checks facts. When it is not installed, or
-its `codex` tool server is not in the chat, the rule sheet sends that work to a fresh, isolated Claude Opus
-pass instead: a new session that is told to read only and has none of the coder's chat. Gemini still decides.
-It runs through `SB_CLAUDE_BRIDGE` when that is set, else as a new worker, and then only when workers run on
-Opus (`SB_WORKER_MODEL`, or the policy's `executor` stage). When neither can run on Opus, Gemini says the
-fallback is unavailable; it never reviews on another model instead.
+**Codex as a tool in a Claude or Gemini chat is optional.** `SB_CODEX_MCP=1` (`npm run setup` offers it) gives those
+chats the `codex` tool server that ships here, `scripts/codex-mcp.mjs`. Off until it is set:
+
+| Tool | What it does |
+|---|---|
+| `codex_status` | Is Codex installed and signed in with a ChatGPT plan? Starts no model |
+| `codex_review`, `codex_second_opinion` | A fresh, read-only reader for code, facts or a plan: the same isolated pass as `fresh-review.mjs --provider codex` |
+| `codex_run` | One piece of work in Codex's own sandbox: `read-only` (default) or `workspace-write`. No other value is taken |
+
+Every call is held to the folder the chat works in, links followed, and waits for its answer (30 minutes unless
+`timeout_seconds` says otherwise). It runs on the ChatGPT sign-in only: API keys are not handed on, and with any other
+sign-in nothing starts. Each job is checked and run on a private copy of the sign-in, gone when it ends, so a change to
+`~/.codex/auth.json` meanwhile does not reach it. That file must be there (not in a system keyring), a regular file only you can
+read (`chmod 600`), with an access token that outlasts the job; `codex_status` says when it does not. A review or a judge on
+Codex has the same conditions. Your Codex settings, tool servers, apps and web search are left out. The sandbox of `codex_run` limits what is
+written and the network, not what is read: a command it runs can read what you can, so use `codex_review` where that
+matters. A `codex` tool server of your own always wins: when Claude Code, or for a Gemini chat Google's tool, is set up with one,
+the bundled one stays out. Workers and Codex-run chats never get it.
+
+Without a `codex` tool server, a Gemini chat's rule sheet sends reviews, plan checks and fact checks to a fresh
+Claude Opus pass at `max` effort: `node scripts/fresh-review.mjs --provider claude`. It can read one folder, change
+nothing and reach no tool server, and has none of the coder's chat. Gemini still decides. A worker is never used for a review.
+When Opus cannot run, Gemini says the work was not reviewed; it never reviews on another model instead.
 
 What differs by system, all in `server/platform.ts`:
 
@@ -137,10 +157,12 @@ The three bosses:
 |---|---|---|
 | `SB_DEFAULT_BOSS` | `claude` | Who runs new chats (`claude`, `gemini` or `codex`) until the switch on the page is first used |
 | `SB_CLAUDE_NAME`, `SB_GEMINI_NAME`, `SB_CODEX_NAME` | `Claude`, `Gemini`, `Codex` | What each boss is called: on the switch, on the badges (their initials), and in the chatting groups. All three must differ |
-| `SB_GEMINI_BIN`, `SB_GEMINI_MODEL` | `~/.local/bin/agy`, `gemini-4-neon-high` | The tool and model that run a Gemini chat |
+| `SB_CLAUDE_BIN` | `claude`, as found | The tool that runs Claude chats and workers. Unset, each of the three tools is looked for on the `PATH`, then in `~/.local/bin`, `~/.npm-global/bin`, `/opt/homebrew/bin` and `/usr/local/bin` |
+| `SB_GEMINI_BIN`, `SB_GEMINI_MODEL` | `agy`, as found, `gemini-4-neon-high` | The tool and model that run a Gemini chat |
 | `SB_GEMINI_RULES` | `~/.config/switchboard/gemini-rules.md` | The rule sheet a Gemini chat is given. Write it with `node scripts/gemini-rules.mjs`: it joins `gemini/boss.md`, `gemini/tools.md` and your `~/.claude/CLAUDE.md`. The health panel shows when it is out of date and rewrites it |
-| `SB_CODEX_BIN`, `SB_CODEX_MODEL` | `~/.local/bin/codex`, `gpt-6-astra` | The tool and model that run a Codex chat. `SB_CODEX_MODEL` is also what Codex runs on when it stands in for Claude (empty = Codex's own default there) |
+| `SB_CODEX_BIN`, `SB_CODEX_MODEL` | `codex`, as found, `gpt-6-astra` | The tool and model that run a Codex chat. `SB_CODEX_MODEL` is also what Codex runs on when it stands in for Claude (empty = Codex's own default there) |
 | `SB_CODEX_RULES` | `~/.config/switchboard/codex-rules.md` | The rule sheet a Codex chat is given. Write it with `node scripts/codex-rules.mjs`: the same as Gemini's, from `codex/boss.md` and `codex/tools.md` |
+| `SB_CODEX_MCP` | empty (off) | `1` gives Claude and Gemini chats the `codex` tool server that ships here; an absolute path, a server script of your own. See Starting with one provider |
 | `SB_CLAUDE_BRIDGE` | empty | An MCP server script that lets the Gemini boss hand Claude a short piece of code, and the Codex boss ask Claude for counsel and reviews. Workers need no bridge |
 | `SB_WORKER_MODEL`, `SB_WORKER_EFFORT` | `opus`, `high` | What a worker chat runs on |
 | `SB_POLICY_RESOLVER` | empty | A script that decides that instead: `node <script> stage executor` prints `{"main":{"provider":"claude","alias":"opus","effort":"high"}}`. The bundled brain has one ready: `/absolute/path/to/switchboard/brain/fleet/lib/resolve-policy.mjs`. Asked when a new worker is created: when it is set and missing or failing, no new worker is created. Existing workers keep their saved model and effort |
@@ -189,7 +211,7 @@ It is lean and domain-neutral: standing rules, a dual-boss overlay, engineering 
 constitution, and the resolver that reads the model policy. It holds no client data and no domain playbooks;
 yours stay in a private place of your own. Nothing in it is used until you do the steps below: without them
 Switchboard still starts, Claude runs with its default behavior, and the Gemini and Codex sheets hold only their
-`boss.md` and `tools.md`. `npm run setup` offers step 1 and the workers' line of step 3 (`SB_POLICY_RESOLVER`), and does
+`boss.md` and `tools.md`. `npm run setup` offers steps 1 and 3, and does
 step 2 for each of Gemini's and Codex's tools that is installed. See [docs/getting-started.md](docs/getting-started.md) for the full file map and how to wire your own private knowledge playbooks, and `brain/README.md` for installer and verifier details.
 
 **1. Standing rules.** Every boss works from `~/.claude/CLAUDE.md`. This backs yours up and writes the new

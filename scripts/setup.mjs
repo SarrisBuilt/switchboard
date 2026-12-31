@@ -76,17 +76,29 @@ function onlyBoss(has = (bin) => !!find(bin)) {
 }
 const readEnvFile = () => { try { return fs.readFileSync(DOTENV_FILE, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return ''; throw e; } };
 const setting = (k) => process.env[k] ?? parseDotenv(readEnvFile())[k] ?? ''; // as loadDotenv: what the environment has wins, also when empty
-/** Gemini and Codex are both here, Claude is not, and nobody has said yet who gets new chats: then setup asks. A value already in the environment or a line in .env, even an empty one, is never asked over. */
-const asksBoss = () => !find('claude') && !!find('agy') && !!find('codex') && process.env.SB_DEFAULT_BOSS === undefined && !setting('SB_DEFAULT_BOSS') && !Object.hasOwn(parseDotenv(readEnvFile()), 'SB_DEFAULT_BOSS');
+/** Has nobody said anything about it yet? A value already in the environment or a line in .env, even an empty one, is never asked over. */
+const unset = (k) => process.env[k] === undefined && !Object.hasOwn(parseDotenv(readEnvFile()), k);
+/** Gemini and Codex are both here, Claude is not, and nobody has said yet who gets new chats: then setup asks. */
+const asksBoss = () => !find('claude') && !!find('agy') && !!find('codex') && unset('SB_DEFAULT_BOSS');
 const BRAIN = path.join(ROOT, 'brain'), RESOLVER = path.join(BRAIN, 'fleet', 'lib', 'resolve-policy.mjs'), INSTALLER = path.join(BRAIN, 'install.mjs');
 /** Why the bundled brain cannot be used where it is; null when it can. */
 const noBrain = () => (![RESOLVER, INSTALLER].every((f) => fs.existsSync(f)) ? `not found at ${BRAIN}`
   : /\s/.test(BRAIN) ? `not usable: move Switchboard to a path with no spaces first: ${ROOT}` : null); // as brain/install.mjs says it
+/** The automatic features not set yet that the bundled policy can answer for, as .env lines. None when another policy is linked, or a path in them has a space: the server splits these commands at spaces. */
+function autoFeatures(resolver) {
+  const node = fs.realpathSync(process.execPath);
+  if (resolver !== RESOLVER || /\s/.test(node + RESOLVER)) return {};
+  return Object.fromEntries([['SB_ROUTER_CMD', 'chat_router'], ['SB_PROGRESS_CMD', 'chat_progress'], ['SB_FILING_CMD', 'chat_filer']].filter(([k]) => unset(k)).map(([k, job]) => [k, `${node} ${RESOLVER} mechanical ${job}`]));
+}
+/** Codex is here for another boss to call, and nobody has said yet whether it may. */
+const asksCodexMcp = (has = (bin) => !!find(bin)) => has('codex') && (has('claude') || has('agy')) && unset('SB_CODEX_MCP');
 const OWN_RULES = path.join(HOME, '.claude', 'CLAUDE.md'), NEW_RULES = path.join(HOME, '.claude', 'CLAUDE.switchboard-brain.md');
 /** Is the bundled constitution's import in the owner's own CLAUDE.md? Then its rules are in use. */
 const rulesInUse = () => { try { return fs.readFileSync(OWN_RULES, 'utf8').split(/\r?\n/).includes(`@${path.join(BRAIN, 'fleet', 'constitution.md')}`); } catch { return false; } };
 const rulesFile = () => setting('SB_GEMINI_RULES') || path.join(HOME, '.config/switchboard/gemini-rules.md');
 const codexRulesFile = () => setting('SB_CODEX_RULES') || path.join(HOME, '.config/switchboard/codex-rules.md');
+/** Is anything at this path, a link that leads nowhere included? */
+const taken = (f) => !!fs.lstatSync(f, { throwIfNoEntry: false });
 const launcher = () => { try { return resolveLauncher({ env: { SB_LAUNCHER: setting('SB_LAUNCHER') } }); } catch (e) { return e.message; } };
 const launcherText = (l) => (l === 'systemd' ? 'systemd (one user unit per session)' : l === 'detached' ? 'detached (one background process per session, no systemd needed)' : l);
 
@@ -95,7 +107,7 @@ function settings(tools, resolver, boss = onlyBoss()) {
   const out = {};
   for (const t of tools) {
     const at = find(t.bin);
-    // The server looks in ~/.local/bin by itself; anywhere else it has to be told.
+    // The server finds the usual places by itself (platform.ts defaultBin). Anywhere but ~/.local/bin is written down all the same: a service starts with a PATH of its own, where another copy may come first.
     if (at && (t.bin === 'agy' || at !== path.join(HOME, '.local/bin', t.bin))) out[t.env] = at;
   }
   if (resolver) out.SB_POLICY_RESOLVER = resolver;
@@ -117,6 +129,9 @@ function report() {
   else row('sandbox-exec', fs.existsSync('/usr/bin/sandbox-exec') ? '/usr/bin/sandbox-exec' : 'missing (the council needs it)');
   row('Starter brain', noBrain() ?? `bundled: ${BRAIN}`);
   row('Model policy', linked ? `linked: ${linked}${fs.existsSync(linked) ? '' : ' (that file is missing, so no new worker can start)'}` : 'not linked (SB_POLICY_RESOLVER)');
+  const autos = ['SB_ROUTER_CMD', 'SB_PROGRESS_CMD', 'SB_FILING_CMD'].filter((k) => setting(k));
+  row('Automatic', autos.length ? `on: ${autos.join(', ')}` : 'off (SB_ROUTER_CMD, SB_PROGRESS_CMD, SB_FILING_CMD)');
+  row('Codex as a tool', /^(|0|false|no)$/i.test(setting('SB_CODEX_MCP').trim()) ? 'off (SB_CODEX_MCP)' : 'on, in chats Claude or Gemini runs');
   row('Standing rules', rulesInUse() ? `in use: ${OWN_RULES}` : fs.existsSync(NEW_RULES) ? `written, not in use yet: ${NEW_RULES}` : 'not installed (optional)');
   row('Gemini rules', fs.existsSync(rulesFile()) ? rulesFile() : 'not written yet');
   row('Codex rules', fs.existsSync(codexRulesFile()) ? codexRulesFile() : 'not written yet');
@@ -133,12 +148,15 @@ function dryRun() {
   const steps = [], brain = noBrain(), linked = setting('SB_POLICY_RESOLVER');
   for (const t of TOOLS) steps.push(find(t.bin) ? `${t.name}: already installed at ${find(t.bin)}. Offer to sign in.` : `${t.name}: ask, then run: ${t.install}   Offer to sign in.`);
   steps.push(linked ? `Model policy: already linked (${linked}), kept.` : brain ? `Starter brain: ${brain}.` : `Model policy: offer to link ${RESOLVER}`);
-  if (!brain) steps.push(rulesInUse() ? 'Standing rules: already in use, kept.' : `Standing rules: offer to run: node brain/install.mjs   It writes ${NEW_RULES}, and leaves a CLAUDE.md of yours as it is.`);
+  if (!brain) steps.push(rulesInUse() ? 'Standing rules: already in use, kept.' : `Standing rules: offer to run: node brain/install.mjs   It writes ${NEW_RULES}, and ${taken(OWN_RULES) ? 'leaves a CLAUDE.md of yours as it is' : `then offers to make that ${OWN_RULES}, as you have none`}.`);
   steps.push(`Gemini rules (when Gemini is on): run: node scripts/gemini-rules.mjs   It writes ${rulesFile()}`);
   steps.push(`Codex rules (when Codex is on): run: node scripts/codex-rules.mjs   It writes ${codexRulesFile()}`);
   const asks = asksBoss();
   if (asks) steps.push('New chats: ask which boss they start with, Gemini or Codex (default gemini), for SB_DEFAULT_BOSS.');
-  const { added } = mergeDotenv(readEnvFile(), settings(TOOLS, linked || brain ? null : RESOLVER, asks ? 'gemini' : undefined));
+  const link = linked || brain ? null : RESOLVER, autos = autoFeatures(link ?? linked), codexMcp = asksCodexMcp();
+  if (Object.keys(autos).length) steps.push(`Automatic routing, progress checks and filing: offer to add ${Object.keys(autos).join(', ')}, answered by the bundled model policy.`);
+  if (codexMcp) steps.push('Codex as a tool in chats Claude or Gemini runs: offer to add SB_CODEX_MCP=1.');
+  const { added } = mergeDotenv(readEnvFile(), { ...settings(TOOLS, link, asks ? 'gemini' : undefined), ...autos, ...(codexMcp ? { SB_CODEX_MCP: '1' } : {}) });
   steps.push(added.length ? `.env: add ${added.join(', ')}. Lines already there stay as they are.` : '.env: nothing to add.');
   if (!packages()) steps.push('Packages: run: npm ci');
   steps.push(built() ? 'Web page: already built.' : 'Web page: run: npm run build');
@@ -268,6 +286,11 @@ for (const t of TOOLS) {
 }
 const has = (bin) => on.some((t) => t.bin === bin), note = reviewNote(has);
 if (note) console.log(`\n${note}`);
+if (process.platform === 'linux' && !find('bwrap') && (has('agy') || has('codex'))) console.log(`
+Warning: bubblewrap (bwrap) is not installed. The 3-seat council needs it: without it the Codex and Gemini seats do not run. Everything else works. Install it yourself with one of:
+
+    sudo apt install bubblewrap
+    sudo dnf install bubblewrap`);
 
 heading('2. Signing in');
 for (const t of on) {
@@ -296,9 +319,18 @@ else if (!brain) {
     const name = await ask('What should the agents call you? (Enter for "the operator") ');
     // Called, not run as a command: there a name such as --undo would be an order.
     try {
-      (await import('../brain/install.mjs')).install(HOME, name, (line) => console.log(`  ${line}`));
-      if (fs.existsSync(OWN_RULES)) console.log(`\nTo use them, copy the sections you want into ${OWN_RULES}, with the last line as it is.`);
-      else console.log(`\nTo use them:   mv -n ${NEW_RULES} ${OWN_RULES}`);
+      const rules = await import('../brain/install.mjs');
+      rules.install(HOME, name, (line) => console.log(`  ${line}`));
+      const merge = `To use them, copy the sections you want into ${OWN_RULES}, with the last line as it is.`;
+      if (taken(OWN_RULES)) console.log(`\n${merge}`);
+      else if (!(await yes('\nNo ~/.claude/CLAUDE.md exists yet. Activate the starter standing rules now?'))) console.log(`\nTo use them:   mv -n ${NEW_RULES} ${OWN_RULES}`);
+      else {
+        // Before the sheets below are written, so they have these rules in them from the start.
+        try { rules.activate(HOME); console.log(`Active: ${OWN_RULES}\nTo undo:   mv -n ${OWN_RULES} ${NEW_RULES}`); } catch (e) {
+          console.log(e.code === 'EEXIST' ? `\nNot activated: something is at ${OWN_RULES} by now. It was left as it is, and the new rules are still in ${NEW_RULES}.\n${merge}`
+            : `\nNot activated: ${e.message}\nTo use them:   mv -n ${NEW_RULES} ${OWN_RULES}`);
+        }
+      }
     } catch (e) { console.log(`The standing rules were not installed: ${e.message}\nSetup goes on without them.`); }
     console.log('After any change to your CLAUDE.md, write the Gemini and Codex sheets again:   node scripts/gemini-rules.mjs; node scripts/codex-rules.mjs');
   }
@@ -314,7 +346,9 @@ if (has('codex')) {
 
 heading('4. Settings (.env)');
 const before = readEnvFile();
-const wanted = settings(on, resolver, asksBoss() ? await whichBoss() : undefined);
+const wanted = settings(on, resolver, asksBoss() ? await whichBoss() : undefined), autos = autoFeatures(resolver ?? linked);
+if (Object.keys(autos).length && await yes('Enable automatic chat routing, quiet-chat progress checks, and topic filing via the bundled model policy?')) Object.assign(wanted, autos);
+if (asksCodexMcp(has) && await yes('Enable the bundled Codex MCP server so Claude and Gemini chats can call codex_review and codex_run?')) wanted.SB_CODEX_MCP = '1';
 const { text, added } = mergeDotenv(before, wanted);
 if (added.length) {
   try { writeDotenv(DOTENV_FILE, text); console.log(`Added to ${DOTENV_FILE}: ${added.join(', ')}.`); } catch (e) {

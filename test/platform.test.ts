@@ -5,13 +5,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { claude } from './provider-fixtures.ts';
 import { loadDotenv, mergeDotenv, parseDotenv, writeDotenv } from '../server/dotenv.ts';
 import { UserError } from '../server/errors.ts';
 import {
-  SOCKET_PATH_MAX, assertSocketPathFits, defaultRunDir, defaultTerminal, ensureSafeRunDir, findOnPath, isAlive, isClaudeLine, isOurClaude, macScript,
+  SOCKET_PATH_MAX, assertSocketPathFits, defaultBin, defaultRunDir, defaultTerminal, ensureSafeRunDir, findOnPath, isAlive, isClaudeLine, isOurClaude, macScript,
   parsePsStart, parsePsUidCommand, procStart, resolveLauncher, sameStart, terminalArgs,
 } from '../server/platform.ts';
 // @ts-ignore: a plain .mjs script
@@ -83,6 +83,34 @@ test('a socket path is measured in bytes, and 100 is the most', () => {
   assertSocketPathFits('/'.padEnd(SOCKET_PATH_MAX, 'x'));
   assert.throws(() => assertSocketPathFits('/'.padEnd(SOCKET_PATH_MAX + 1, 'x')), (e: any) => e instanceof UserError && /SB_RUN/.test(e.message));
   assert.throws(() => assertSocketPathFits('/'.padEnd(60, 'é')), /119 bytes/);
+});
+
+// ---------- the AI tools ----------
+test('a tool is found on the PATH, then where the installers put things; a setting wins over all of it', () => {
+  const at = path.join(dir, 'bins'), home = path.join(at, 'home'), on = path.join(at, 'path');
+  const put = (d: string, name: string, mode = 0o755) => { fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, name), '#!/bin/sh\n', { mode }); return path.join(d, name); };
+  const tool = 'sb-test-tool', own = path.join(home, '.local/bin', tool); // a name no computer has
+  assert.equal(defaultBin(tool, home, [on]), own, 'nowhere: the usual place, so a message can name it');
+  const npm = put(path.join(home, '.npm-global/bin'), tool);
+  assert.equal(defaultBin(tool, home, [on]), npm);
+  put(path.dirname(own), tool, 0o644);
+  assert.equal(defaultBin(tool, home, [on]), npm, 'a file that cannot be run is not it');
+  fs.chmodSync(own, 0o755);
+  assert.equal(defaultBin(tool, home, [on]), own);
+  const first = put(on, tool);
+  assert.equal(defaultBin(tool, home, ['', 'relative', on]), first);
+  // Homebrew's folder and the system's come last. Looked for, not made: whether this computer has them is its own affair.
+  const looked: string[] = [], was = fs.accessSync;
+  try { fs.accessSync = ((f: string) => { looked.push(f); if (f !== '/opt/homebrew/bin/claude') throw new Error('not here'); }) as typeof fs.accessSync; defaultBin('claude', home, [on]); } finally { fs.accessSync = was; }
+  assert.deepEqual(looked.map((f) => path.dirname(f)).slice(0, 4), [on, path.join(home, '.local/bin'), path.join(home, '.npm-global/bin'), '/opt/homebrew/bin']);
+
+  // As the server reads it: each tool where it is, by the names Google's tool and the others go by, unless a setting names one.
+  for (const t of ['claude', 'agy']) put(on, t);
+  const codex = put(path.join(home, '.npm-global/bin'), 'codex');
+  const read = (more: Record<string, string>) => JSON.parse(spawnSync(process.execPath, ['-e', `import(${JSON.stringify(path.resolve(import.meta.dirname, '..', 'server', 'config.ts'))}).then(({ config: c }) => console.log(JSON.stringify([c.claudeBin, c.geminiBin, c.codexBin])))`],
+    { encoding: 'utf8', env: { HOME: home, PATH: on, SB_NO_DOTENV: '1', ...more } }).stdout);
+  assert.deepEqual(read({}), [path.join(on, 'claude'), path.join(on, 'agy'), codex]);
+  assert.deepEqual(read({ SB_CLAUDE_BIN: '/mine/claude', SB_GEMINI_BIN: 'agy-beta', SB_CODEX_BIN: '/not/there' }), ['/mine/claude', 'agy-beta', '/not/there'], 'taken as it is, there or not');
 });
 
 // ---------- the launcher ----------

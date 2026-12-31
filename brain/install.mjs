@@ -6,7 +6,7 @@
 // What it added is on record in ~/.claude/switchboard-brain.added, one "<sha256>  <file name>" a line. It never follows a
 // symlink: where one stands in for a folder or file it works on, it stops before it changes anything.
 import { createHash, randomBytes } from 'node:crypto';
-import { constants, copyFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, copyFileSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -87,6 +87,21 @@ export function install(home, name, say = () => {}, saveLedger = writeLedger) {
   }
   replace(p.out, text, 0o644);
   say(`Wrote ${p.out}`);
+}
+
+/**
+ * Makes the written rules the ones in use, for somebody who has no CLAUDE.md. Taking the name and finding it free are one step, so a
+ * file or link that turned up meanwhile is never replaced: that throws EEXIST, and both stay as they are. `link` is a parameter so
+ * that a test can stand in for a disk without hard links.
+ */
+export function activate(home, link = linkSync) {
+  const { own, out } = places(home);
+  try { link(out, own); } catch (e) {
+    if (!['EXDEV', 'EPERM', 'ENOTSUP', 'EOPNOTSUPP'].includes(e.code)) throw e;
+    const data = read(out), fd = openSync(own, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600);
+    try { writeFileSync(fd, data); } catch (x) { rmSync(own, { force: true }); throw x; } finally { closeSync(fd); } // cut short, it left a part: ours, since it was opened as new
+  }
+  unlinkSync(out);
 }
 
 export function undo(home, say = () => {}) {
