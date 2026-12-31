@@ -134,7 +134,7 @@ const server = net.createServer((c) => {
   c.setEncoding('utf8');
   c.on('error', () => live.delete(c));
   c.on('close', () => live.delete(c));
-  c.write(`H${JSON.stringify({ id, pid: child.pid, shimPid: process.pid, providerFallback: true, shimVersion: 4, workerPolicy: cfg.workerPolicy ?? 0, locked: cfg.fallback.mode === 'locked' || !!cfg.gemini?.locked || !!cfg.codex?.locked, ...child.info(), startedAt, seq, minSeq: ring.length ? ring[0][0] : seq + 1, inFlight, turn, bgTasks, pending: [...pending.values()], exited })}\n`);
+  c.write(`H${JSON.stringify({ id, pid: child.pid, shimPid: process.pid, providerFallback: true, shimVersion: 5, workerPolicy: cfg.workerPolicy ?? 0, ...child.info(), startedAt, seq, minSeq: ring.length ? ring[0][0] : seq + 1, inFlight, turn, bgTasks, pending: [...pending.values()], exited })}\n`);
   let buf = '';
   c.on('data', (d) => {
     buf += d;

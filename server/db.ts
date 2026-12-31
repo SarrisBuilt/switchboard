@@ -30,10 +30,6 @@ db.exec(`
     offset INTEGER NOT NULL, meta TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS owners (
     session_id TEXT PRIMARY KEY, state TEXT NOT NULL, detail TEXT, pid INTEGER, at INTEGER NOT NULL);
-  CREATE TABLE IF NOT EXISTS credentials (
-    id TEXT PRIMARY KEY, public_key BLOB NOT NULL, counter INTEGER NOT NULL, transports TEXT, name TEXT,
-    created_at INTEGER NOT NULL, last_used_at INTEGER, revoked_at INTEGER);
-  CREATE TABLE IF NOT EXISTS pairings (code_hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL, used_at INTEGER);
   CREATE TABLE IF NOT EXISTS filing (
     session_id TEXT PRIMARY KEY, outcome TEXT NOT NULL, at INTEGER NOT NULL, tries INTEGER NOT NULL, unclear INTEGER NOT NULL,
     nprompts INTEGER NOT NULL, group_name TEXT, title TEXT, model TEXT, undo TEXT);
@@ -41,11 +37,6 @@ db.exec(`
     session_id TEXT PRIMARY KEY, judged_at INTEGER NOT NULL, state TEXT NOT NULL, line TEXT NOT NULL,
     at INTEGER NOT NULL, fails INTEGER NOT NULL DEFAULT 0, model TEXT);
   CREATE TABLE IF NOT EXISTS autocompact (session_id TEXT PRIMARY KEY, armed INTEGER NOT NULL DEFAULT 0, op TEXT, at INTEGER);
-  CREATE TABLE IF NOT EXISTS push_subs (
-    endpoint TEXT PRIMARY KEY, p256dh TEXT NOT NULL, auth TEXT NOT NULL, auth_session_id TEXT, ua TEXT, created_at INTEGER NOT NULL);
-  CREATE TABLE IF NOT EXISTS auth_sessions (
-    id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, credential_id TEXT NOT NULL,
-    created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, last_seen_at INTEGER, ip TEXT, ua TEXT, revoked_at INTEGER);
   CREATE TABLE IF NOT EXISTS msg_origins (
     uuid TEXT PRIMARY KEY, session_id TEXT NOT NULL, kind TEXT NOT NULL,
     source_session TEXT, task_id TEXT, at INTEGER NOT NULL);
@@ -211,24 +202,24 @@ export const groups = {
   },
 };
 
-export const VOICE_GROUP = `Chatting with ${config.claudeName}`;
-export const VOICE_GROUP_GEMINI = `Chatting with ${config.geminiName}`;
-export const VOICE_GROUP_CODEX = `Chatting with ${config.codexName}`;
-export type VoiceBoss = Boss;
+export const CHAT_GROUP = `Chatting with ${config.claudeName}`;
+export const CHAT_GROUP_GEMINI = `Chatting with ${config.geminiName}`;
+export const CHAT_GROUP_CODEX = `Chatting with ${config.codexName}`;
 
 /**
- * Where a boss's voice group is remembered, the name it is made with (config.ts claudeName, geminiName, codexName),
+ * Where a boss's chatting group is remembered, the name it is made with (config.ts claudeName, geminiName, codexName),
  * and where every group id ever bound to that boss is kept, so one deleted and brought back by undo is still its own.
+ * The keys are as databases have them from the first release on.
  */
-export const voiceSpec = (boss: VoiceBoss) => boss === 'gemini'
-  ? { key: 'voiceGroupGemini', name: VOICE_GROUP_GEMINI, historyKey: 'voiceGroupGeminiHistory' }
-  : boss === 'codex' ? { key: 'voiceGroupCodex', name: VOICE_GROUP_CODEX, historyKey: 'voiceGroupCodexHistory' }
-  : { key: 'voiceGroup', name: VOICE_GROUP, historyKey: 'voiceGroupHistory' };
-export const otherBosses = (b: VoiceBoss): VoiceBoss[] => BOSSES.filter((x) => x !== b);
+export const chatGroupSpec = (boss: Boss) => boss === 'gemini'
+  ? { key: 'voiceGroupGemini', name: CHAT_GROUP_GEMINI, historyKey: 'voiceGroupGeminiHistory' }
+  : boss === 'codex' ? { key: 'voiceGroupCodex', name: CHAT_GROUP_CODEX, historyKey: 'voiceGroupCodexHistory' }
+  : { key: 'voiceGroup', name: CHAT_GROUP, historyKey: 'voiceGroupHistory' };
+export const otherBosses = (b: Boss): Boss[] => BOSSES.filter((x) => x !== b);
 
-const history = (boss: VoiceBoss): string[] => {
+const history = (boss: Boss): string[] => {
   try {
-    const v = JSON.parse(meta.get(voiceSpec(boss).historyKey) ?? '[]');
+    const v = JSON.parse(meta.get(chatGroupSpec(boss).historyKey) ?? '[]');
     return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
   } catch { return []; }
 };
@@ -237,9 +228,9 @@ const history = (boss: VoiceBoss): string[] => {
  * Every group id a boss holds: its current binding and every one it held before. No two bosses share
  * one: an id more than one claims goes to the first of Claude, Gemini and Codex, and the others yield it.
  */
-function claimedBy(boss: VoiceBoss): Set<string> {
-  const raw = (b: VoiceBoss) => {
-    const kept = meta.get(voiceSpec(b).key);
+function claimedBy(boss: Boss): Set<string> {
+  const raw = (b: Boss) => {
+    const kept = meta.get(chatGroupSpec(b).key);
     return new Set([...(kept ? [kept] : []), ...history(b)]);
   };
   const own = raw(boss);
@@ -247,20 +238,20 @@ function claimedBy(boss: VoiceBoss): Set<string> {
   return own;
 }
 /** What the other bosses hold, together. */
-const claimedByOthers = (boss: VoiceBoss) => new Set(otherBosses(boss).flatMap((b) => [...claimedBy(b)]));
+const claimedByOthers = (boss: Boss) => new Set(otherBosses(boss).flatMap((b) => [...claimedBy(b)]));
 
-/** A boss's live voice group: never one another boss holds, now or before. */
-const findVoice = (boss: VoiceBoss) => {
-  const { key, name } = voiceSpec(boss);
+/** A boss's live chatting group: never one another boss holds, now or before. */
+const findChatGroup = (boss: Boss) => {
+  const { key, name } = chatGroupSpec(boss);
   const blocked = claimedByOthers(boss);
   const kept = meta.get(key);
   const all = groups.all();
   return (kept && !blocked.has(kept) ? all.find((g) => g.id === kept) : null) || all.find((g) => g.name === name && !blocked.has(g.id)) || null;
 };
 
-/** A boss's voice group id, if it exists; never makes it. */
-export function voiceGroupId(boss: VoiceBoss = 'claude'): string | null {
-  return findVoice(boss)?.id ?? null;
+/** A boss's chatting group id, if it exists; never makes it. */
+export function chatGroupId(boss: Boss = 'claude'): string | null {
+  return findChatGroup(boss)?.id ?? null;
 }
 
 /**
@@ -268,30 +259,30 @@ export function voiceGroupId(boss: VoiceBoss = 'claude'): string | null {
  * undo, renamed or not), and any carrying its group's name that no other boss holds. The
  * bosses' sets never overlap.
  */
-export function voiceGroupIdsFor(boss: VoiceBoss): Set<string> {
-  const { name } = voiceSpec(boss);
+export function chatGroupIdsFor(boss: Boss): Set<string> {
+  const { name } = chatGroupSpec(boss);
   const own = claimedBy(boss);
   const theirs = claimedByOthers(boss);
-  for (const b of otherBosses(boss)) { const id = findVoice(b)?.id; if (id) theirs.add(id); }
+  for (const b of otherBosses(boss)) { const id = findChatGroup(b)?.id; if (id) theirs.add(id); }
   return new Set(groups.all()
     .filter((g) => own.has(g.id) || (g.name === name && !theirs.has(g.id)))
     .map((g) => g.id));
 }
 
 /** The ids of every live chatting group, whoever's. */
-export function voiceGroupIds(): Set<string> {
-  return new Set(BOSSES.flatMap((b) => [...voiceGroupIdsFor(b)]));
+export function chatGroupIds(): Set<string> {
+  return new Set(BOSSES.flatMap((b) => [...chatGroupIdsFor(b)]));
 }
 
 /**
- * The group a boss's new voice chats are filed in. Remembered by id, so a rename keeps it; made again if gone.
+ * The group a boss's quick chats are filed in. Remembered by id, so a rename keeps it; made again if gone.
  * The binding it replaces is kept in its history first, so a database from before the history still knows it.
  */
-export function voiceGroup(boss: VoiceBoss = 'claude'): { id: string; made: boolean } {
-  const { key, name, historyKey } = voiceSpec(boss);
+export function chatGroup(boss: Boss = 'claude'): { id: string; made: boolean } {
+  const { key, name, historyKey } = chatGroupSpec(boss);
   const prev = meta.get(key);
   const keep = prev && !claimedByOthers(boss).has(prev) ? [prev] : [];
-  const found = findVoice(boss);
+  const found = findChatGroup(boss);
   const id = found ? found.id : crypto.randomBytes(6).toString('base64url');
   if (!found) groups.insert(id, name);
   const past = history(boss);
@@ -430,58 +421,3 @@ export const meta = {
 // Sessions finished before the first run count as read; only later replies raise "unread".
 if (!meta.get('baseline')) meta.set('baseline', String(Date.now()));
 export const baseline = Number(meta.get('baseline'));
-
-// Devices that asked for alerts with the app closed. auth_session_id: the sign-in a
-// subscription was made under (null = made on the box itself); it gets nothing once that ends.
-export type PushSub = { endpoint: string; p256dh: string; auth: string; auth_session_id: string | null };
-export const pushDb = {
-  all: () => db.prepare('SELECT endpoint, p256dh, auth, auth_session_id FROM push_subs').all() as PushSub[],
-  put(endpoint: string, p256dh: string, auth: string, sessionId: string | null, ua: string) {
-    db.prepare('INSERT OR REPLACE INTO push_subs (endpoint, p256dh, auth, auth_session_id, ua, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(endpoint, p256dh, auth, sessionId, ua, Date.now());
-  },
-  remove: (endpoint: string) => db.prepare('DELETE FROM push_subs WHERE endpoint = ?').run(endpoint),
-  removeForSession: (sessionId: string) => db.prepare('DELETE FROM push_subs WHERE auth_session_id = ?').run(sessionId),
-};
-
-// ---- passkeys and sign-in sessions (public hostname only) ----
-export type CredRow = { id: string; public_key: Uint8Array; counter: number; transports: string | null; name: string | null; created_at: number; last_used_at: number | null; revoked_at: number | null };
-type SessRow = { id: string; token_hash: string; credential_id: string; created_at: number; expires_at: number; last_seen_at: number | null; ip: string | null; ua: string | null; revoked_at: number | null; cred_revoked: number | null };
-const seenAt = new Map<string, number>();
-export const authDb = {
-  credentials: () => db.prepare('SELECT * FROM credentials WHERE revoked_at IS NULL ORDER BY created_at').all() as CredRow[],
-  credential: (id: string) => db.prepare('SELECT * FROM credentials WHERE id = ?').get(id) as CredRow | undefined,
-  addCredential(id: string, publicKey: Buffer, counter: number, transports: string, name: string) {
-    db.prepare('INSERT INTO credentials (id, public_key, counter, transports, name, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(id, publicKey, counter, transports, name, Date.now());
-  },
-  used: (id: string, counter: number) => db.prepare('UPDATE credentials SET counter = ?, last_used_at = ? WHERE id = ?').run(counter, Date.now(), id),
-  addSession(id: string, tokenHash: string, credentialId: string, expiresAt: number, ip: string, ua: string) {
-    db.prepare('INSERT INTO auth_sessions (id, token_hash, credential_id, created_at, expires_at, last_seen_at, ip, ua) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(id, tokenHash, credentialId, Date.now(), expiresAt, Date.now(), ip, ua);
-  },
-  sessionByHash: (h: string) => db.prepare('SELECT s.*, c.revoked_at AS cred_revoked FROM auth_sessions s JOIN credentials c ON c.id = s.credential_id WHERE s.token_hash = ?').get(h) as SessRow | undefined,
-  sessionById: (id: string) => db.prepare('SELECT s.*, c.revoked_at AS cred_revoked FROM auth_sessions s JOIN credentials c ON c.id = s.credential_id WHERE s.id = ?').get(id) as SessRow | undefined,
-  seen(id: string) {
-    const now = Date.now();
-    if ((seenAt.get(id) ?? 0) > now - 60_000) return;
-    seenAt.set(id, now);
-    db.prepare('UPDATE auth_sessions SET last_seen_at = ? WHERE id = ?').run(now, id);
-  },
-  revokeSessionByHash: (h: string) => db.prepare('UPDATE auth_sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL').run(Date.now(), h),
-  addPairing: (hash: string, expiresAt: number) => db.prepare('INSERT INTO pairings (code_hash, expires_at) VALUES (?, ?)').run(hash, expiresAt),
-  pairingUsable: (hash: string) => !!db.prepare('SELECT 1 FROM pairings WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?').get(hash, Date.now()),
-  /** Consume a pairing code: true only for the one caller that used it. */
-  usePairing: (hash: string) => db.prepare('UPDATE pairings SET used_at = ? WHERE code_hash = ? AND used_at IS NULL AND expires_at > ?').run(Date.now(), hash, Date.now()).changes === 1,
-  prunePairings: () => db.prepare('DELETE FROM pairings WHERE expires_at < ?').run(Date.now() - 86400_000),
-  /** Removing a device ends every session it signed in. */
-  revokeCredential(id: string) {
-    db.prepare('UPDATE credentials SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL').run(Date.now(), id);
-    db.prepare('UPDATE auth_sessions SET revoked_at = ? WHERE credential_id = ? AND revoked_at IS NULL').run(Date.now(), id);
-  },
-  devices() {
-    const now = Date.now();
-    return authDb.credentials().map((c) => {
-      const ss = db.prepare('SELECT last_seen_at, ip FROM auth_sessions WHERE credential_id = ? AND revoked_at IS NULL AND expires_at > ? ORDER BY last_seen_at DESC').all(c.id, now) as { last_seen_at: number; ip: string }[];
-      return { id: c.id, name: c.name, createdAt: c.created_at, lastUsedAt: c.last_used_at, activeSessions: ss.length, lastSeenAt: ss[0]?.last_seen_at ?? null };
-    });
-  },
-};

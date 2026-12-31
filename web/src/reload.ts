@@ -8,7 +8,6 @@ export type ReloadSnap = {
   hasDraftAttachments: boolean;
   hasInFlightOutbox: boolean;
   hasOutboxImages: boolean; // a message not yet accepted still holds its pictures' bytes, for a retry; a reload drops them
-  voiceActive: boolean;
   inputFocused: boolean;
   dialogOpen: boolean;
   alreadyReloadedBuild: string | null; // the build this tab last reloaded for: never loop on it
@@ -17,7 +16,6 @@ export type ReloadSnap = {
 
 /** What a reload now would lose, even one they ask for. Text drafts are kept in localStorage, so they survive. */
 export function manualReloadBlockReason(s: ReloadSnap): string | null {
-  if (s.voiceActive) return 'Finish voice recording or playback first';
   if (s.hasInFlightOutbox) return 'Waiting for a message to finish sending';
   if (s.hasOutboxImages) return 'Unsent pictures would be cleared';
   if (s.hasDraftAttachments) return 'Attached pictures or files would be cleared';

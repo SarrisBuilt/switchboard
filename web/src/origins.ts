@@ -38,7 +38,7 @@ function workerStatus(body: string, sourceSession?: string, sourceTitle?: string
         if (hit) return hit;
       }
     }
-    // Without an exact title match (renamed or locked): accept only when every matching id marker agrees on one status.
+    // Without an exact title match (renamed or gone): accept only when every matching id marker agrees on one status.
     const hits = new Set<string>();
     for (let i = body.indexOf(marker, 13); i >= 0; i = body.indexOf(marker, i + 1)) {
       const hit = matchRest(body.slice(i + marker.length));
@@ -61,15 +61,15 @@ const WORKER_LOOK: Record<string, [string, OriginTone]> = {
  * `sourceTitle`: the title of the chat it came from, none when that chat is gone: then nothing offers to open it.
  * `sourceIsOwnWorker`: that chat is a worker of the one on screen, so it opens beside it.
  */
-export function classifyOrigin({ origin, text, sourceTitle, sourceIsOwnWorker, hasActiveHeartbeat, phoneLocked }: {
-  origin: Origin; text: string; sourceTitle?: string | null; sourceIsOwnWorker?: boolean; hasActiveHeartbeat?: boolean; phoneLocked?: boolean;
+export function classifyOrigin({ origin, text, sourceTitle, sourceIsOwnWorker, hasActiveHeartbeat }: {
+  origin: Origin; text: string; sourceTitle?: string | null; sourceIsOwnWorker?: boolean; hasActiveHeartbeat?: boolean;
 }): OriginCardView {
   const body = text.replace(PREFIX, '');
   const view: OriginCardView = { badge: 'System notice', tone: 'neutral', summary: null, body, actionKind: null, actionLabel: null, showEndHeartbeat: false };
-  const canOpen = !phoneLocked && !!origin.sourceSession && !!sourceTitle; // a locked phone never leads to another chat
+  const canOpen = !!origin.sourceSession && !!sourceTitle;
   switch (origin.kind) {
     case 'worker_result': {
-      const said = workerStatus(body, origin.sourceSession, phoneLocked ? null : sourceTitle);
+      const said = workerStatus(body, origin.sourceSession, sourceTitle);
       [view.badge, view.tone] = WORKER_LOOK[said] ?? ['Worker update', 'neutral'];
       if (canOpen) {
         view.actionKind = sourceIsOwnWorker ? 'worker_drawer' : 'worker_open';
@@ -88,7 +88,7 @@ export function classifyOrigin({ origin, text, sourceTitle, sourceIsOwnWorker, h
       const beat = BEAT.exec(body);
       view.badge = 'Heartbeat';
       if (beat) { view.summary = beat[1]; view.body = beat[2]; }
-      view.showEndHeartbeat = !!hasActiveHeartbeat && !phoneLocked;
+      view.showEndHeartbeat = !!hasActiveHeartbeat;
       break;
     }
   }

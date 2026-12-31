@@ -58,10 +58,9 @@ export function Conversation({ id, conv: shownConv }: { id: string; conv: Conv |
   // Entries holding a call: a reply in one of them is no place to branch from (the call's answer would be cut off).
   const calling = useMemo(() => new Set((conv?.items ?? []).filter((it) => it.k === 'tool').map((it) => it.key.split(':')[0])), [conv?.items]);
   // The question waiting on them, if there is one with lettered options: its reply gets the buttons.
-  const phoneLocked = useStore((st) => st.phoneLocked);
   const decision = useMemo(() => openDecision(conv?.items ?? []), [conv?.items]);
   const live = !!conv?.overlay && !conv.items.some((i) => i.mid === conv.overlay!.mid && i.bi === conv.overlay!.idx);
-  const ask = s && !phoneLocked && !live && !conv?.interactions.length && pending.every((p) => p.state === 'failed') ? decision : null;
+  const ask = s && !live && !conv?.interactions.length && pending.every((p) => p.state === 'failed') ? decision : null;
 
   // Keep the view pinned to the bottom while new output arrives, unless the owner scrolled up.
   // A search hit goes first, once: its message, not the bottom.
@@ -83,7 +82,7 @@ export function Conversation({ id, conv: shownConv }: { id: string; conv: Conv |
     prevHeight.current = el.scrollHeight;
   }, [conv?.items, conv?.overlay, pending, conv?.interactions, ask, s?.status]);
 
-  // Pinned stays pinned when the room for it changes too (the voice stage above the message box comes and goes).
+  // Pinned stays pinned when the room for it changes too (the workers above the message box come and go).
   useEffect(() => {
     const el = box.current;
     if (!el) return;
@@ -180,7 +179,6 @@ function Carried({ parent, n, pending, open, onToggle }: { parent: string; n: nu
 /** One of Claude's replies. A pointer resting on it (on a phone, a tap) offers to copy it, or to branch the conversation from it. */
 function Reply({ it, cuttable, ask }: { it: Item; cuttable?: boolean; ask?: OpenDecision }) {
   const id = useContext(ConvId);
-  const locked = useStore((st) => st.phoneLocked);
   const [acts, setActs] = useState(false);
   return (
     <div className="group/m relative" onClick={() => { if (isTouch()) setActs(!acts); }}>
@@ -188,7 +186,7 @@ function Reply({ it, cuttable, ask }: { it: Item; cuttable?: boolean; ask?: Open
       {ask && id && <DecisionBar key={ask.ref} id={id} ask={ask} />}
       {/* Unseen they take no tap, so a phone's first one only brings them up. */}
       <div onClick={(e) => e.stopPropagation()} className={`absolute top-0 right-0 flex gap-1 ${acts ? '' : 'pointer-events-none opacity-0 group-hover/m:pointer-events-auto group-hover/m:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100'}`}>
-        {cuttable && id && !locked && (
+        {cuttable && id && (
           <button onClick={() => branch(id, it.key)} title="A new session that knows everything up to this reply, and goes its own way from there" className={`${MINI} shadow-sm`}>
             <Icon name="branch" size={11} /> Branch from here
           </button>
@@ -321,12 +319,10 @@ const ORIGIN_TONE: Record<OriginTone, { card: string; badge: string }> = {
 /** A message Switchboard wrote, not the owner: what it is, and a way to the chat it came from. One root element: a search hit marks the last one (showHit). */
 function OriginCard({ it, origin }: { it: Item; origin: NonNullable<Item['origin']> }) {
   const convId = useContext(ConvId);
-  const phoneLocked = useStore((st) => st.phoneLocked);
   const beating = useStore((st) => !!(convId && st.sessions[convId]?.heartbeat));
-  // On a locked phone the other chat is not even looked up.
-  const source = useStore((st) => (!st.phoneLocked && origin.sourceSession ? st.sessions[origin.sourceSession] ?? null : null));
+  const source = useStore((st) => (origin.sourceSession ? st.sessions[origin.sourceSession] ?? null : null));
   const v = classifyOrigin({
-    origin, text: it.text ?? '', sourceTitle: source?.title, phoneLocked, hasActiveHeartbeat: beating,
+    origin, text: it.text ?? '', sourceTitle: source?.title, hasActiveHeartbeat: beating,
     sourceIsOwnWorker: !!source && source.workerOf === convId && !source.archived,
   });
   const go = () => {

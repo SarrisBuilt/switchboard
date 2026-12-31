@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 const REPO = path.resolve(import.meta.dirname, '..');
 const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sb-isolated-')));
 const LOG = path.join(dir, 'log.jsonl');
-after(() => { for (const f of ['.gemini/antigravity-cli-judge/mcp', '.gemini/antigravity-cli-review/mcp']) try { fs.chmodSync(path.join(dir, f), 0o700); } catch { /* not made */ } fs.rmSync(dir, { recursive: true, force: true }); });
+after(() => { for (const f of ['.gemini/antigravity-cli-judge/mcp', '.gemini/antigravity-cli-review/mcp', 'gemini-home/.gemini/antigravity-cli-x/mcp']) try { fs.chmodSync(path.join(dir, f), 0o700); } catch { /* not made */ } fs.rmSync(dir, { recursive: true, force: true }); });
 const script = (name: string, body: string) => { const f = path.join(dir, name); fs.writeFileSync(f, `#!${process.execPath}\n${body}`, { mode: 0o700 }); return f; };
 // Each stand-in logs how it was started, and what it does is in the words it is given: "DO <what>". LINGER leaves a child of its own behind.
 const HEAD = `const fs = require('node:fs'), cp = require('node:child_process'); const log = (e) => fs.appendFileSync(${JSON.stringify(LOG)}, JSON.stringify(e) + '\\n');
@@ -74,7 +74,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
 });`);
 Object.assign(process.env, { SB_NO_DOTENV: '1', SB_DATA: path.join(dir, 'data') });
 const { runIsolatedJudge, runIsolatedReview, isClaudeReviewCall, isReviewRead, prepareClaudeReview, prepareReviewEnv, acpModel, REVIEW_SETTINGS } = await import('../server/isolated-runner.ts');
-const { LOCKED_SETTINGS } = await import('../server/locked-gemini.ts');
+const { ISOLATED_SETTINGS, prepareIsolatedGeminiEnv } = await import('../server/gemini-isolation.ts');
 const { parsePick } = await import('../server/router.ts');
 const { parseVerdict } = await import('../server/progress.ts');
 
@@ -120,7 +120,7 @@ test('a judge on each of the three answers in one and the same envelope, with no
   assert.deepEqual(parsePick((await judge('gemini', 'rate this', { effort: null, model: 'gemini-4-neon-low' }))!), { model: 'haiku', effort: 'low', why: 'gemini-4-neon-low' }, 'the last message, its pieces joined, on the model asked for');
   const [g, s, p] = log();
   assert.deepEqual(g.args, ['acp', '--include-default-customizations=false', '--app-data-dir', 'antigravity-cli-judge']);
-  assert.deepEqual([g.keys, g.settings, g.cwd], [[], LOCKED_SETTINGS, path.join(dir, 'data', 'judge-work', 'locked-work')], 'the locked phone\'s settings, in a folder apart from it');
+  assert.deepEqual([g.keys, g.settings, g.cwd], [[], ISOLATED_SETTINGS, path.join(dir, 'data', 'judge-work', 'run')], 'every kind of access denied, in a folder of its own');
   assert.deepEqual(s.session.mcpServers, []);
   assert.equal(s.session._meta.antigravity.systemPrompt.append, 'THE RUBRIC');
   assert.equal(p.said, 'rate this');
@@ -459,6 +459,41 @@ test('a folder that may be passed and not read, above the one under review: the 
     }
   }
   assert.deepEqual([fds(), process.cwd()], [before, cwd], 'nothing is left open, and it stands where it stood');
+});
+
+test('a Gemini run with no tools: its own settings and sign-in links, a read-only mcp folder, a gate that refuses everything, and no start without them', () => {
+  const home = path.join(dir, 'gemini-home'), main = path.join(home, '.gemini', 'antigravity-cli'), app = path.join(home, '.gemini', 'antigravity-cli-x');
+  const mode = (p: string) => fs.statSync(p).mode & 0o777;
+  fs.mkdirSync(main, { recursive: true });
+  for (const f of ['antigravity-oauth-token-unified', 'installation_id', 'jetski_state.pbtxt']) fs.writeFileSync(path.join(main, f), f);
+  fs.writeFileSync(path.join(main, 'settings.json'), '{"mine":true}');
+  const o = { home, cwd: path.join(dir, "it's alone"), nodeBin: process.execPath, appDataDir: 'antigravity-cli-x' };
+  const r = prepareIsolatedGeminiEnv(o), settings = () => JSON.parse(fs.readFileSync(path.join(app, 'settings.json'), 'utf8'));
+  assert.deepEqual(r, { appDataDir: 'antigravity-cli-x', cwd: o.cwd, gateScript: path.join(o.cwd, '.agents', 'deny-gate.mjs') });
+  assert.deepEqual(settings(), ISOLATED_SETTINGS);
+  for (const d of ['read_file(*)', 'write_file(*)', 'command(*)', 'unsandboxed(*)', 'read_url(*)', 'execute_url(*)', 'download_url(*)', 'mcp(*)']) assert.ok(ISOLATED_SETTINGS.permissions.deny.includes(d), d);
+  assert.deepEqual([mode(app), mode(path.join(app, 'settings.json')), mode(path.join(app, 'mcp')), mode(path.dirname(r.gateScript)), mode(r.gateScript)], [0o700, 0o600, 0o500, 0o700, 0o700]);
+  assert.equal(fs.readlinkSync(path.join(app, 'installation_id')), path.join(main, 'installation_id'));
+  assert.equal(fs.existsSync(path.join(app, 'telemetry_force_disabled')), false, 'no link to what is not there');
+  const hook = Object.values(JSON.parse(fs.readFileSync(path.join(o.cwd, '.agents', 'hooks.json'), 'utf8')) as Record<string, any>)[0].PreToolUse[0];
+  assert.deepEqual([hook.matcher, hook.hooks[0].timeout], ['.*', 5]);
+  for (const input of ['{"toolCall":{"name":"run_command"}}', '{"toolCall":{"name":"mcp_a_b"}}', '', '{', 'null']) assert.equal(JSON.parse(execFileSync('sh', ['-c', hook.hooks[0].command], { input, encoding: 'utf8' })).decision, 'deny', input);
+
+  // Again, over what an earlier run and agy left behind: loosened settings, tool files, a stale link, a file in a link's place.
+  fs.writeFileSync(path.join(app, 'settings.json'), '{"permissions":{"allow":["command(*)"]}}');
+  fs.chmodSync(path.join(app, 'mcp'), 0o700); fs.mkdirSync(path.join(app, 'mcp', 'a')); fs.writeFileSync(path.join(app, 'mcp', 'a', 'x.json'), '{}');
+  fs.rmSync(path.join(app, 'installation_id')); fs.symlinkSync('/nonexistent', path.join(app, 'installation_id'));
+  fs.rmSync(path.join(app, 'jetski_state.pbtxt')); fs.writeFileSync(path.join(app, 'jetski_state.pbtxt'), 'old copy');
+  prepareIsolatedGeminiEnv(o);
+  assert.deepEqual([settings(), fs.readdirSync(path.join(app, 'mcp')), mode(path.join(app, 'mcp'))], [ISOLATED_SETTINGS, [], 0o500]);
+  for (const f of ['installation_id', 'jetski_state.pbtxt']) assert.equal(fs.readFileSync(path.join(app, f), 'utf8'), f);
+
+  const fake = (body: string) => { const f = path.join(dir, 'fake-node'); fs.writeFileSync(f, `#!/bin/sh\ncat > /dev/null\n${body}\n`, { mode: 0o755 }); return f; };
+  assert.throws(() => prepareIsolatedGeminiEnv({ ...o, nodeBin: '/nonexistent/node' }), /tool gate did not run/);
+  for (const body of ['exit 1', 'echo not json']) assert.throws(() => prepareIsolatedGeminiEnv({ ...o, nodeBin: fake(body) }), /tool gate did not run/, body);
+  assert.throws(() => prepareIsolatedGeminiEnv({ ...o, nodeBin: fake(`echo '{"decision":"ask"}'`) }), /answered ask for run_command/);
+  for (const appDataDir of ['antigravity-cli', '../x', '']) assert.throws(() => prepareIsolatedGeminiEnv({ ...o, appDataDir }), /Bad app folder/);
+  assert.equal(fs.readFileSync(path.join(main, 'settings.json'), 'utf8'), '{"mine":true}', 'the owner\'s own settings are untouched');
 });
 
 test('the gate of a Gemini review: read_file inside the folder and nothing else, checked before anything starts', () => {

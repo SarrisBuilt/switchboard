@@ -4,13 +4,12 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
 import {
   useStore, select, openSession, setQuery, toggleCollapsed, toggleArchived, toggleOlder, rename, moveToGroup, setPinned, setArchived, setDone, setSidebarTab, setBossFilter,
-  createGroup, renameGroup, deleteGroup, reorderGroups, setNewDraft, setBoss, takeOverAll, askNotifications, archiveIdle, idleFor, type Session, type Group, type Found, type SidebarTab,
+  createGroup, renameGroup, deleteGroup, reorderGroups, setNewDraft, setBoss, takeOverAll, archiveIdle, idleFor, type Session, type Group, type Found, type SidebarTab,
 } from './store';
-import { Icon, Emblem, GroupTag, BossTag, CrewTag, bossOf, isVoiceGroup, StateWord, StatusDot, WHERE, ago, clock, isTouch, useNow, ConfirmModal, PromptModal } from './ui';
+import { Icon, Emblem, GroupTag, BossTag, CrewTag, bossOf, isChatGroup, StateWord, StatusDot, WHERE, ago, clock, isTouch, useNow, ConfirmModal, PromptModal } from './ui';
 import { fullNameOf, nameOf, type Boss } from './called';
 import { rowWord, recent, activeSections, timeBucket, unfinished, leftOf, leftWord, needsYouSummary, type TimeBucket } from './status';
 import { Menu, type MenuItem } from './Menu';
-import { DevicesPanel } from './Devices';
 import { UsagePanel } from './Usage';
 import { HealthStrip, HealthPanel } from './Health';
 import { GuideModal } from './Guide';
@@ -30,7 +29,7 @@ const SHOW: BossFilter[] = ['all', 'gemini', 'claude', 'codex'];
 const RUNS: Record<Boss, () => string> = {
   gemini: () => ` ${nameOf('claude')} only writes code; Astra reviews it.`,
   claude: () => ' Codex reviews and advises, and takes over while a Claude limit is used up.',
-  codex: () => ` ${nameOf('claude')} advises and reviews where it is installed. Not on a locked phone.`,
+  codex: () => ` ${nameOf('claude')} advises and reviews where it is installed.`,
 };
 const BUCKETS: Record<TimeBucket, string> = { today: 'Today', yesterday: 'Yesterday', week: 'Last 7 days', older: 'Earlier' };
 const MORE = 'px-4 py-1 text-xs text-faint hover:text-ink';
@@ -52,17 +51,13 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
   const showOlder = useStore((s) => s.showOlder);
   const connected = useStore((s) => s.connected);
   const boss = useStore((s) => s.boss);
-  const locked = useStore((s) => s.phoneLocked);
   const rate = useStore((s) => s.rate);
   const fleet = useStore((s) => s.fleet);
   const [addingGroup, setAddingGroup] = useState(false);
-  const [devices, setDevices] = useState(false);
   const [usage, setUsage] = useState(false);
   const [healthOpen, setHealthOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
   const [ask, setAsk] = useState<Ask | null>(null);
-  // What a locked phone may not do from here is out of sight below; a panel of it that is open closes.
-  useEffect(() => { if (locked) { setDevices(false); setHealthOpen(false); setGuideOpen(false); setAsk(null); setAddingGroup(false); } }, [locked]);
   const askGroup = (sid: string) => setAsk({ what: 'newGroup', sid });
   const [recentShown, setRecentShown] = useState(RECENT_STEP);
   const [timelineShown, setTimelineShown] = useState(TIMELINE_STEP);
@@ -135,7 +130,7 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
     // The pinned ones (and the branches under them) sit above a line; it ends at the first row that is neither.
     const cut = timeline ? 0 : rows.findIndex((r) => !r.depth && !r.s.pinned);
     return (
-      <GroupBlock key={key} dropTo={group ? group.id : null} canDrop={!tray && !timeline && !locked} className={tray ? 'mx-1.5 mt-2 border border-line bg-white/[.025] pb-1 shadow-[var(--hi)] [&_[data-sid]]:mx-0' : ''}>
+      <GroupBlock key={key} dropTo={group ? group.id : null} canDrop={!tray && !timeline} className={tray ? 'mx-1.5 mt-2 border border-line bg-white/[.025] pb-1 shadow-[var(--hi)] [&_[data-sid]]:mx-0' : ''}>
         <div className={`group/h flex items-center gap-1 px-2 pb-1 ${tray ? 'pt-2' : 'pt-3'}`}>
           <button onClick={() => toggleCollapsed(key)} className={`flex min-w-0 flex-1 items-center gap-1 text-left text-xs font-bold hover:text-ink ${key === 'queue' ? 'text-warn-ink' : tray ? 'text-ink' : 'text-mute'}`}>
             <Icon name="chevron" size={12} className={`shrink-0 transition-transform ${isCollapsed ? '' : 'rotate-90'}`} />
@@ -143,7 +138,7 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
             <span className="truncate">{title}</span>
             <span className="font-normal text-faint">{xs.length}</span>
           </button>
-          {group && !locked && (
+          {group && (
             <Menu
               items={[
                 { label: 'Rename group', onClick: () => setAsk({ what: 'rename', group }) },
@@ -168,7 +163,7 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
                 <Row s={s} depth={depth} active={s.id === current} groups={groups} onNewGroup={askGroup} showTag={tray || timeline} why={leftTray} showSummary={key === 'queue'} crew={flags.get(s.id)} />
               </Fragment>
             ))}
-            {!shown.length && <div className="px-4 py-1 text-xs text-faint">{group && !locked ? 'Drag sessions here' : 'Nothing here'}</div>}
+            {!shown.length && <div className="px-4 py-1 text-xs text-faint">{group ? 'Drag sessions here' : 'Nothing here'}</div>}
             {paged && (older > 0 || recentShown > RECENT_STEP) && (
               <div className="flex flex-wrap">
                 {older > 0 && <button onClick={() => setRecentShown(recentShown + RECENT_STEP)} className={MORE}>{moreWord(RECENT_STEP, older)}</button>}
@@ -188,31 +183,27 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
 
   return (
     <aside className="glass safe-t flex h-full min-h-0 flex-col overflow-hidden max-md:border-0 md:rounded-2xl">
-      {devices && !locked && <DevicesPanel onClose={() => setDevices(false)} />}
       {usage && <UsagePanel onClose={() => setUsage(false)} />}
-      {healthOpen && !locked && <HealthPanel onClose={() => setHealthOpen(false)} />}
-      {guideOpen && !locked && <GuideModal onClose={() => setGuideOpen(false)} />}
-      {!locked && ask?.what === 'rename' && (
+      {healthOpen && <HealthPanel onClose={() => setHealthOpen(false)} />}
+      {guideOpen && <GuideModal onClose={() => setGuideOpen(false)} />}
+      {ask?.what === 'rename' && (
         <PromptModal title="Rename group" label="Group name" initialValue={ask.group.name} submitLabel="Rename" maxLength={60} onSubmit={async (name) => { await renameGroup(ask.group.id, name); }} onClose={() => setAsk(null)} />
       )}
-      {!locked && ask?.what === 'newGroup' && (
+      {ask?.what === 'newGroup' && (
         <PromptModal title="New group" label="Group name" submitLabel="Create and move" maxLength={60} onSubmit={async (name) => { const gid = await createGroup(name); if (gid) await moveToGroup(ask.sid, gid); }} onClose={() => setAsk(null)} />
       )}
-      {!locked && ask?.what === 'takeOver' && (
+      {ask?.what === 'takeOver' && (
         <ConfirmModal
           title={`Take over ${ask.n} idle terminal session${ask.n > 1 ? 's' : ''}?`}
           message="Their terminal tabs drop to a shell prompt; each continues here with its history. Busy ones, ones waiting for an answer, and ones with background tasks stay in the terminal."
           confirmLabel="Take over"
-          onConfirm={() => { askNotifications(); void takeOverAll(); }}
+          onConfirm={() => void takeOverAll()}
           onClose={() => setAsk(null)}
         />
       )}
       <div className="flex items-center gap-2 px-3 pt-3 pb-2">
         <Emblem size={28} live={connected && working > 0} title={!connected ? 'Reconnecting' : working ? `Connected, ${working} working` : 'Connected'} className={connected ? '' : 'pulse text-danger'} />
         <span className="mr-auto truncate font-bold tracking-tight">Switch<span className="font-normal text-mute">board</span></span>
-        {!locked && <button onClick={() => setDevices(true)} className="flex items-center gap-1 rounded-lg border border-line px-2 py-1 text-xs text-mute hover:bg-sunk hover:text-ink" title="Phone and other devices" aria-label="Phone and other devices">
-          <Icon name="phone" size={13} /> Phone
-        </button>}
         <button
           onClick={() => { setNewDraft({ name: '', groupId: null }); select('new'); }}
           className="bright flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold"
@@ -220,7 +211,7 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
           <Icon name="plus" size={13} /> New
         </button>
       </div>
-      {fleet && !locked && (
+      {fleet && (
         <div className="px-3 pb-2">
           <button
             // The owner's own fleet page when the reading names one (a dashboard, say), else the Fleet screen here.
@@ -242,7 +233,7 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
           </button>
         </div>
       )}
-      {idleTerminals > 0 && !locked && (
+      {idleTerminals > 0 && (
         <div className="px-3 pb-2">
           <button
             onClick={() => setAsk({ what: 'takeOver', n: idleTerminals })}
@@ -323,7 +314,7 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
             {(only === 'all' || byGroup.has(null)) && section('ungrouped', groups.length ? 'No group' : 'Sessions', byGroup.get(null) ?? [])}
             {others.length > 0 && section('others', 'Other programs', others)}
             {only !== 'all' && !queue.length && !allRecent.length && !others.length && <NoneOf only={only} what="here yet" />}
-            {!locked && <div className="mt-3 px-3">
+            <div className="mt-3 px-3">
               {addingGroup ? (
                 <input
                   autoFocus
@@ -340,8 +331,8 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
                   <Icon name="plus" size={12} /> New group
                 </button>
               )}
-            </div>}
-            {stale > 0 && !locked && (
+            </div>
+            {stale > 0 && (
               <button onClick={() => archiveIdle(STALE_DAYS)} className="mt-2 flex items-center gap-1 px-3 py-1 text-xs text-faint hover:text-ink" title="Closed, unpinned sessions with nothing new for a week. One undo brings them all back.">
                 <Icon name="archive" size={12} /> Archive {stale} idle over {STALE_DAYS} days
               </button>
@@ -358,15 +349,13 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
         )}
       </nav>
       <div className="safe-b border-t border-line">
-        {!locked && (
-          <div className="flex">
-            {/* The strip shortens to make room, so the two keep to one line on the narrowest phone. */}
-            <div className="min-w-0 flex-1"><HealthStrip onOpen={() => setHealthOpen(true)} /></div>
-            <button onClick={() => setGuideOpen(true)} className="flex shrink-0 items-center gap-1 border-b border-l border-line px-3 py-1.5 text-[11px] text-mute hover:bg-sunk hover:text-ink" title="Where your rules, knowledge and data live">
-              <Icon name="file" size={12} /> Guide
-            </button>
-          </div>
-        )}
+        <div className="flex">
+          {/* The strip shortens to make room, so the two keep to one line on the narrowest screen. */}
+          <div className="min-w-0 flex-1"><HealthStrip onOpen={() => setHealthOpen(true)} /></div>
+          <button onClick={() => setGuideOpen(true)} className="flex shrink-0 items-center gap-1 border-b border-l border-line px-3 py-1.5 text-[11px] text-mute hover:bg-sunk hover:text-ink" title="Where your rules, knowledge and data live">
+            <Icon name="file" size={12} /> Guide
+          </button>
+        </div>
         {/* A window and its number never part ways when the line wraps. */}
         <button onClick={() => setUsage(true)} className="flex w-full flex-wrap gap-x-3 gap-y-1 px-3 py-1.5 text-left text-[11px] text-mute hover:bg-sunk hover:text-ink" title="Open usage: reset times, by model, other tools">
           {plan.length ? <span>Claude used:</span> : 'Usage'}
@@ -379,20 +368,18 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
             </span>
           ))}
         </button>
-        {!locked && (
-          <div className="flex items-center justify-between gap-2 px-3 pt-0.5 pb-2 text-[11px] text-faint">
-            <span id="boss-switch">New chats go to</span>
-            <div role="radiogroup" aria-labelledby="boss-switch" className="grid grid-cols-3 gap-0.5 rounded-lg border border-line bg-bg p-0.5">
-              {(['gemini', 'claude', 'codex'] as const).map((b) => (
-                <button key={b} data-boss={b} role="radio" aria-checked={boss === b} onClick={() => boss !== b && setBoss(b)}
-                  title={`${fullNameOf(b)} runs every new chat.${RUNS[b]()}`}
-                  className="pick min-w-0 truncate rounded-md px-2 py-px max-md:py-1.5">
-                  {nameOf(b)}
-                </button>
-              ))}
-            </div>
+        <div className="flex items-center justify-between gap-2 px-3 pt-0.5 pb-2 text-[11px] text-faint">
+          <span id="boss-switch">New chats go to</span>
+          <div role="radiogroup" aria-labelledby="boss-switch" className="grid grid-cols-3 gap-0.5 rounded-lg border border-line bg-bg p-0.5">
+            {(['gemini', 'claude', 'codex'] as const).map((b) => (
+              <button key={b} data-boss={b} role="radio" aria-checked={boss === b} onClick={() => boss !== b && setBoss(b)}
+                title={`${fullNameOf(b)} runs every new chat.${RUNS[b]()}`}
+                className="pick min-w-0 truncate rounded-md px-2 py-px max-md:py-1.5">
+                {nameOf(b)}
+              </button>
+            ))}
           </div>
-        )}
+        </div>
       </div>
     </aside>
   );
@@ -507,9 +494,7 @@ function FoundIn({ h, s, q }: { h: Found; s: Session; q: string }) {
 /** `showSummary`: show under the title what it needs from the owner (the Needs you tray). */
 /** `crew`: one of its workers needs an answer, is being tried again, or is working (the worker itself stays off the list). */
 function Row({ s, active, groups, onNewGroup, showGroup, showTag, why, showSummary, crew, depth = 0 }: { s: Session; active: boolean; groups: Group[]; onNewGroup: (sid: string) => void; showGroup?: boolean; showTag?: boolean; why?: boolean; showSummary?: boolean; crew?: CrewFlag; depth?: number }) {
-  const locked = useStore((st) => st.phoneLocked); // then a row only opens its chat
   const [editing, setEditing] = useState(false);
-  useEffect(() => { if (locked) setEditing(false); }, [locked]);
   const input = useRef<HTMLInputElement>(null);
   const group = groups.find((g) => g.id === s.groupId);
   const groupName = group?.name;
@@ -542,7 +527,7 @@ function Row({ s, active, groups, onNewGroup, showGroup, showTag, why, showSumma
     <div
       data-sid={s.id}
       data-boss={bossOf(s)}
-      draggable={!editing && !isTouch() && !locked}
+      draggable={!editing && !isTouch()}
       onDragStart={(e) => { e.dataTransfer.setData('application/x-sb-session', s.id); e.dataTransfer.effectAllowed = 'move'; }}
       onClick={() => !editing && openSession(s.id)}
       // Indented under its parent (the row's own margin is 0.375rem); three levels at most, so the title keeps its room.
@@ -553,7 +538,7 @@ function Row({ s, active, groups, onNewGroup, showGroup, showTag, why, showSumma
       <StatusDot s={s} />
       <BossTag s={s} />
       <div className="min-w-0 flex-1">
-        {editing && !locked ? (
+        {editing ? (
           <input
             ref={input}
             autoFocus
@@ -568,7 +553,7 @@ function Row({ s, active, groups, onNewGroup, showGroup, showTag, why, showSumma
             className="w-full rounded border border-accent bg-bg px-1 outline-none"
           />
         ) : (
-          <div className={`truncate ${s.unread ? 'font-bold' : ''} ${s.archived ? 'text-mute' : ''}`} onDoubleClick={(e) => { e.stopPropagation(); setEditing(!locked); }}>
+          <div className={`truncate ${s.unread ? 'font-bold' : ''} ${s.archived ? 'text-mute' : ''}`} onDoubleClick={(e) => { e.stopPropagation(); setEditing(true); }}>
             {s.pinned && <><Icon name="pin" size={12} className="mr-1 inline -translate-y-px text-accent-ink" /><span className="sr-only">Pinned: </span></>}
             {s.branchOf && <><Icon name="branch" size={12} className="mr-1 inline -translate-y-px text-faint" /><span className="sr-only">Branch: </span></>}
             {s.title}
@@ -584,20 +569,20 @@ function Row({ s, active, groups, onNewGroup, showGroup, showTag, why, showSumma
       </div>
       {crew && <CrewTag flag={crew} />}
       {showGroup && groupName && <span className="max-w-24 shrink-0 truncate text-[11px] text-faint">{groupName}</span>}
-      {showTag && group && !isVoiceGroup(group) && <><GroupTag g={group} /><span className="sr-only">in {group.name}</span></>}
+      {showTag && group && !isChatGroup(group) && <><GroupTag g={group} /><span className="sr-only">in {group.name}</span></>}
       <span className="flex shrink-0 items-center gap-1 text-[11px] text-faint" title={detail}>
         {s.where === 'terminal' ? <><Icon name="terminal" size={12} /><span className="sr-only">in a terminal</span></>
           : (s.where === 'background' || s.where === 'headless') && WHERE[s.where]}
         {word ? <StateWord w={word} /> : ago(s.lastAt)}
       </span>
-      {!locked && <Menu
+      <Menu
         items={items}
         trigger={(open) => (
           <button onClick={open} aria-label="Session menu" className={`shrink-0 rounded p-0.5 text-faint hover:bg-panel hover:text-ink ${isTouch() ? '' : 'opacity-0 group-hover/r:opacity-100'}`}>
             <Icon name="more" size={14} />
           </button>
         )}
-      />}
+      />
     </div>
   );
 }

@@ -1,5 +1,5 @@
 // The live health board (server/health.ts): who may write a line, when a part counts as failing, what the one snapshot
-// says, and how it reaches a page over the real server, but never a locked phone.
+// says, and how it reaches a page over the real server.
 import { test, after, afterEach, beforeEach, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -17,7 +17,6 @@ import { stripSummary, subsystemName, dueIn } from '../web/src/health-view.ts';
 
 const port = await new Promise<number>((done) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as net.AddressInfo).port; s.close(() => done(p)); }); });
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-health-'));
-const PUB = 'chat.example.com';
 // The judge of progress.ts, played by a script whose answer is what this file holds.
 const verdict = path.join(dir, 'verdict.txt'), policy = path.join(dir, 'policy.mjs'), claude = path.join(dir, 'claude');
 fs.writeFileSync(policy, 'console.log(JSON.stringify({ model: "haiku", effort: null }));');
@@ -25,7 +24,7 @@ fs.writeFileSync(claude, `#!${process.execPath}\n${judgeHead}const fs = require(
 // Set before the server modules load: they read the environment once.
 Object.assign(process.env, {
   SB_DATA: dir, SB_RUN: path.join(dir, 'run'), SB_PORT: String(port), SB_ROUTER_CMD: '', SB_CLAUDE_DIR: path.join(dir, 'claude-home'), SB_CWD: dir,
-  SB_PUBLIC_ORIGIN: `https://${PUB}`, SB_PROGRESS_CMD: `${process.execPath} ${policy}`, SB_CLAUDE_BIN: claude,
+  SB_PROGRESS_CMD: `${process.execPath} ${policy}`, SB_CLAUDE_BIN: claude,
 });
 const { HealthBoard, FailureCounter, CrashTracker, MAX_CRASHES, CRASH_TTL_MS, buildHealthSnapshot, healthSignature, nextHealthExpiry, subsystemLabel } = await import('../server/health.ts');
 const { effectsDb, meta, prefs, filingDb, progressDb } = await import('../server/db.ts');
@@ -38,7 +37,6 @@ const { atomicJson, statePath } = await import('../server/provider-state.ts');
 const { sweep: judge, QUIET } = await import('../server/progress.ts');
 const { sweep: file } = await import('../server/filing.ts');
 const search = await import('../server/search.ts');
-const auth = await import('../server/auth.ts');
 const crew = await import('../server/crew.ts');
 
 const alive = setInterval(() => {}, 1000); // no timer under test holds a process open
@@ -441,9 +439,9 @@ async function hub(t: TestContext) {
 }
 
 const local = { origin: `http://127.0.0.1:${port}`, headers: {} as Record<string, string> };
-/** A page's socket. `phone`: signed in over the public hostname with this cookie. */
-async function page(query = '', phone?: string) {
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws${query}`, phone ? { origin: `https://${PUB}`, headers: { host: PUB, cookie: phone } } : { origin: local.origin });
+/** A page's socket. */
+async function page() {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { origin: local.origin });
   const heard: any[] = [], waits = new Map<number, (m: any) => void>(); let rid = 0;
   ws.on('message', (d) => { const m = JSON.parse(String(d)); if (m.t === 'res') waits.get(m.rid)?.(m); else heard.push({ ...m, when: Date.now() }); });
   await new Promise((done, fail) => { ws.once('open', done); ws.once('error', fail); });
@@ -454,16 +452,12 @@ async function page(query = '', phone?: string) {
   const until = (is: (h: HealthSnapshot) => boolean, what: string) => waitFor(() => news().find((m) => m.health && is(m.health)), what);
   return { ws, hello, heard, ask, news, until };
 }
-/** GET /api/health, by default from the box itself. */
-const read = (cookie?: string, query = '') => new Promise<{ status: number; body: any }>((done, fail) => {
-  http.get({ host: '127.0.0.1', port, path: `/api/health${query}`, agent: false, headers: cookie === undefined ? {} : { host: PUB, cookie } }, (res) => {
+/** GET /api/health. */
+const read = () => new Promise<{ status: number; body: any }>((done, fail) => {
+  http.get({ host: '127.0.0.1', port, path: '/api/health', agent: false }, (res) => {
     let s = ''; res.on('data', (d) => { s += d; }); res.on('end', () => done({ status: res.statusCode!, body: JSON.parse(s) }));
   }).on('error', fail);
 });
-const signIn = () => {
-  const code = createHash('sha256').update(new URL(auth.createPairing().url).searchParams.get('pair')!).digest('hex');
-  return `${config.cookieName}=${auth.storePairing(code, { id: randomUUID(), publicKey: new Uint8Array([1]), counter: 0 }, 'Phone', { ip: 't', ua: 't' })}`;
-};
 
 test('a page gets the reading with its hello and then on change, also in the middle of a long burst', async (t) => {
   const h = await hub(t);
@@ -561,44 +555,20 @@ test('a stuck delivery is pushed with its chat, and Retry now sends it', async (
   assert.equal((await p.ask({ t: 'healthRetry', kind: 'worker_result', key: 'task' })).status, 'missing');
 });
 
-test('a locked phone gets no health at all, over its socket or beside it, until it is unlocked', async (t) => {
-  const h = await hub(t);
-  const cookie = signIn(), elsewhere = signIn();
-  const p = await page('?locked=1', cookie), desk = await page();
-  assert.equal(p.hello.health, null);
-  assert.ok(desk.hello.health);
+test('a crash is on every page and in the plain reading, and gone from all once one of them dismisses it', async (t) => {
+  const h = await hub(t), p = await page(), desk = await page();
+  assert.deepEqual([p.hello.health.state, desk.hello.health.state], ['ready', 'ready']);
   h.crash(h.boss);
-  await desk.until((x) => x.state === 'error', 'the crash at the desk');
-  await pause(200);
-  assert.deepEqual(p.news(), []);
-  for (const m of [{ t: 'healthRetry', kind: 'heartbeat', key: 'x' }, { t: 'healthDismiss', id: `crash:${h.boss}` }]) {
-    const r = await p.ask(m);
-    assert.deepEqual([r.ok, r.error], [false, 'Unlock your phone to manage system health.']);
-  }
-  const refused = await read(cookie);
-  assert.deepEqual([refused.status, refused.body], [403, { error: 'Unlock your phone to view system health.' }]);
-  assert.equal((await read(undefined, '?locked=1')).status, 403);
-  assert.equal((await read('')).status, 401, 'not signed in');
-  assert.equal((await read(elsewhere)).status, 200, 'another device is not locked by it');
-  assert.equal((await read()).body.problems[0].id, `crash:${h.boss}`, 'nor is the box itself');
-
-  assert.equal((await p.ask({ t: 'lock', on: false })).ok, true);
-  const [s, at] = [p.news()[0], p.heard.findIndex((m) => m.t === 'health')];
-  assert.equal(s.health.problems[0].id, `crash:${h.boss}`);
-  assert.equal(p.heard[at - 1].t, 'sessions', 'right behind the list');
-  const open = await read(cookie);
-  assert.deepEqual([open.status, open.body.problems.length], [200, 1]);
+  for (const x of [p, desk]) assert.equal((await x.until((s) => s.state === 'error', 'the crash')).health.problems[0].id, `crash:${h.boss}`);
+  const r = await read();
+  assert.deepEqual([r.status, r.body.problems.map((q: any) => q.id)], [200, [`crash:${h.boss}`]]);
   assert.equal((await p.ask({ t: 'healthRetry', kind: 'heartbeat', key: 'x' })).status, 'missing');
   assert.equal((await p.ask({ t: 'healthDismiss', id: `crash:${h.boss}` })).dismissed, true);
-  await p.until((x) => x.state === 'ready', 'the phone hears of changes again');
-  await p.ask({ t: 'lock', on: true });
-  const n = p.news().length;
-  h.crash(h.boss);
-  await pause(250);
-  assert.deepEqual([p.news().length, (await read(cookie)).status], [n, 403], 'locked again');
+  for (const x of [p, desk]) await waitFor(() => x.news().at(-1).health.state === 'ready', 'all well again');
+  assert.equal((await desk.ask({ t: 'healthDismiss', id: `crash:${h.boss}` })).dismissed, false, 'once');
 });
 
-test('a locked phone neither tries a worker\'s retry nor cancels one, also when it locks again on the same line', async (t) => {
+test('a worker\'s retry is called off from the panel, and only one that is there', async (t) => {
   const h = await hub(t), worker = randomUUID(), task = randomUUID();
   prefs.set(worker, { created_by: 'ui', cwd: dir, worker_of: h.boss, name: 'Coder' });
   t.after(() => { prefs.set(worker, { archived: 1 }); crew.retries.clear(worker); crew.dues.remove(task); });
@@ -606,63 +576,12 @@ test('a locked phone neither tries a worker\'s retry nor cancels one, also when 
   const nextAt = Date.now() + 60_000, retry = { taskUuids: [task], tries: 1, nextAt, reason: 'Overloaded', rev: 'r', state: 'waiting' as const, attemptUuid: randomUUID() };
   crew.retries.put(worker, retry);
   h.effects.enqueue('worker_retry', worker, { worker, parent: h.boss, rev: 'r', attemptUuid: retry.attemptUuid, attempt: 1, reason: 'Overloaded', text: 'x' }, nextAt);
-  const p = await page('?locked=1', signIn());
-  const refused = async (what: string) => {
-    for (const m of [{ t: 'healthRetry', kind: 'worker_retry', key: worker }, { t: 'healthCancelRetry', key: worker }, { t: 'healthCancelRetry', key: 'x' }]) {
-      const r = await p.ask(m);
-      assert.deepEqual([r.ok, r.error, r.status], [false, 'Unlock your phone to manage system health.', undefined], what);
-    }
-    assert.deepEqual([crew.retries.get(worker), effectsDb.get('worker_retry', worker)!.due], [retry, nextAt], `${what}: nothing moved`);
-  };
-  await refused('locked');
-  await p.ask({ t: 'lock', on: false });
-  assert.equal((await p.ask({ t: 'healthCancelRetry', key: randomUUID() })).status, 'missing', 'unlocked, it is answered');
-  await p.ask({ t: 'lock', on: true });
-  await refused('locked again');
-  await p.ask({ t: 'lock', on: false });
+  const p = await page(), bad = await p.ask({ t: 'healthCancelRetry', key: 'x' });
+  assert.deepEqual([bad.ok, bad.error], [false, 'Bad retry']);
+  assert.equal((await p.ask({ t: 'healthCancelRetry', key: randomUUID() })).status, 'missing');
+  assert.deepEqual([crew.retries.get(worker), effectsDb.get('worker_retry', worker)!.due], [retry, nextAt], 'nothing moved');
   assert.equal((await p.ask({ t: 'healthCancelRetry', key: worker })).status, 'cancelled');
   assert.equal(crew.retries.get(worker), null);
-});
-
-test('a phone stays locked when its line drops, for a new page and for plain requests, until one of its pages says otherwise', async (t) => {
-  const h = await hub(t);
-  const cookie = signIn();
-  const status = async () => (await read(cookie)).status;
-  const first = await page('?locked=1', cookie);
-  // Another page of the same phone, that does not say so itself.
-  const second = await page('', cookie);
-  assert.deepEqual([second.hello.health, second.hello.sessions.some((s: any) => s.id === h.boss)], [null, true], 'the chats, but no health');
-  assert.equal((await second.ask({ t: 'interrupt', id: h.boss })).error, 'Unlock your phone to stop this chat.', 'nor may it stop an ordinary chat');
-  const desk = await page();
-  h.crash(h.boss);
-  await desk.until((x) => x.state === 'error', 'the crash at the desk');
-  await pause(200);
-  assert.deepEqual([first.news(), second.news()], [[], []]);
-  for (const m of [{ t: 'healthRetry', kind: 'heartbeat', key: 'x' }, { t: 'healthDismiss', id: h.boss }]) assert.equal((await second.ask(m)).error, 'Unlock your phone to manage system health.');
-
-  const left = Promise.all([first, second].map((p) => new Promise((done) => p.ws.once('close', done))));
-  first.ws.close(); second.ws.close(); await left; await pause();
-  assert.equal(await status(), 403, 'no line, still locked');
-  const old = await page('', cookie);
-  assert.equal(old.hello.health, null);
-
-  // A new line takes over while the old one still hangs on.
-  const fresh = await page('?locked=1', cookie);
-  assert.equal((await fresh.ask({ t: 'lock', on: false })).ok, true);
-  assert.equal(await status(), 200, 'the old line does not hold it shut');
-  for (const p of [fresh, old]) {
-    await waitFor(() => p.news().length, 'the unlocked reading');
-    assert.deepEqual(p.heard.slice(-2).map((m) => m.t), ['sessions', 'health'], 'each page of it catches up');
-  }
-  assert.equal((await old.ask({ t: 'healthDismiss', id: h.boss })).dismissed, true);
-  await Promise.all([fresh, old].map((p) => p.until((x) => x.state === 'ready', 'news again')));
-
-  // Locking says so for every page too, also one connecting locked beside an open one.
-  await fresh.ask({ t: 'lock', on: true });
-  assert.deepEqual([(await old.ask({ t: 'healthDismiss', id: 'x' })).ok, await status()], [false, 403]);
-  await old.ask({ t: 'lock', on: false });
-  await page('?locked=1', cookie);
-  assert.deepEqual([(await old.ask({ t: 'healthDismiss', id: 'x' })).ok, await status()], [false, 403]);
 });
 
 test('a reading asked for just as the clock changed it does not take the news from the pages that wait for it', async (t) => {

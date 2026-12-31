@@ -26,7 +26,7 @@ const policy = file('policy.cjs', `console.log(JSON.stringify({ model: 'haiku', 
 const rules = file('codex-rules.md', 'THE CODEX SHEET'), bridge = file('bridge.mjs', ''), council = file('council.mjs', '');
 Object.assign(process.env, {
   SB_NO_DOTENV: '1', HOME: dir, SB_DATA: path.join(dir, 'data'), SB_RUN: path.join(dir, 'run'), SB_LAUNCHER: 'detached', SB_PORT: String(port), SB_CWD: dir, SB_CLAUDE_DIR: path.join(dir, '.claude'), SB_CLAUDE_ARGS: '--model haiku --effort low',
-  SB_CLAUDE_BIN: claude, SB_CODEX_BIN: codex, SB_CODEX_MODEL: '', SB_CODEX_RULES: rules, SB_CLAUDE_BRIDGE: bridge, SB_ROUTER_CMD: `${process.execPath} ${policy}`, SB_JUDGE_PROVIDER: '', SB_DEFAULT_BOSS: '', SB_CONTEXT_CMD: '', SB_PUBLIC_ORIGIN: '', SB_POLICY_RESOLVER: '',
+  SB_CLAUDE_BIN: claude, SB_CODEX_BIN: codex, SB_CODEX_MODEL: '', SB_CODEX_RULES: rules, SB_CLAUDE_BRIDGE: bridge, SB_ROUTER_CMD: `${process.execPath} ${policy}`, SB_JUDGE_PROVIDER: '', SB_DEFAULT_BOSS: '', SB_CONTEXT_CMD: '', SB_POLICY_RESOLVER: '',
   SB_PERSONA_HOOK: '', SB_GOOGLE_CLIENT_SECRET: '', SB_GOOGLE_TOKEN: '', RPC_LOG: RPC, CODEX_API_KEY: 'sk-never',
 });
 const { ProviderRunner, mcpConfig } = await import('../server/provider.ts');
@@ -164,7 +164,7 @@ test('the runner: permissions change only between replies, and the next one runs
   a.r.send(JSON.stringify({ type: 'control_response', response: { request_id: a.events.find((e) => e.type === 'control_request').request_id, response: { behavior: 'allow' } } }));
   await a.result(held);
   await waitFor(() => !a.r.busy);
-  for (const [mode, why] of [['plan', /no plan mode/], ['auto', /does not exist in a Codex chat/], ['locked', /does not exist in a Codex chat/]] as const) assert.match((await a.control({ subtype: 'set_permission_mode', mode })).error, why);
+  for (const [mode, why] of [['plan', /no plan mode/], ['auto', /does not exist in a Codex chat/], ['anything', /does not exist in a Codex chat/]] as const) assert.match((await a.control({ subtype: 'set_permission_mode', mode })).error, why);
   for (const [mode, sandbox, stored] of [['acceptEdits', 'workspace-write', 'acceptEdits'], ['default', 'read-only', 'manual'], ['bypassPermissions', 'danger-full-access', 'bypassPermissions']] as const) {
     // The message is sent before the answer is in: it must wait for the old process to be gone.
     const done = a.control({ subtype: 'set_permission_mode', mode }), r = await a.say(`Now ${mode}`);
@@ -183,15 +183,10 @@ test('the runner: no Claude to go back to, whatever an old record says, and a mi
   assert.match(a.events.find((e) => e.subtype === 'notice').content, /Codex's rule sheet could not be read/);
 });
 
-test('the runner: signed in with an API key it answers nothing, and on a locked phone it is not even started', async (t) => {
+test('the runner: signed in with an API key it answers nothing', async (t) => {
   const f = fixture(t, { env: { AUTH: 'apiKey' } });
   assert.match((await f.start().say('Hello')).result, /ChatGPT subscription login/);
   assert.equal(f.rpc('turn/start').length, 0);
-  for (const o of [{ mode: 'locked' }, { codex: { locked: true } }]) {
-    const g = fixture(t, o), a = g.start();
-    assert.match((await a.say('Lights on')).result, /Codex cannot be held to the locked phone's limits\. Unlock your phone and ask again/);
-    assert.deepEqual(g.rpc(), []);
-  }
 });
 
 test('a Claude chat that Codex stands in on keeps its own way: the notice to Codex, no bridge, back to Claude after the reset', async (t) => {
@@ -238,8 +233,8 @@ after(async () => {
   await server.shutdown(500); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 const origin = `http://127.0.0.1:${port}`;
-async function page(locked = false) {
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws${locked ? '?locked=1' : ''}`, { origin }); sockets.push(ws);
+async function page() {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { origin }); sockets.push(ws);
   const waits = new Map<number, (m: any) => void>(); let rid = 0, hello: any; const turns: any[] = [];
   ws.on('message', (d) => { const m = JSON.parse(String(d)); if (m.t === 'hello') hello = m; if (m.t === 'turn') turns.push(m); if (m.t === 'res') waits.get(m.rid)?.(m); });
   await once(ws, 'open'); await waitFor(() => hello, 'hello');
@@ -257,7 +252,6 @@ async function say(id: string, text: string, extra: object = {}) {
   return { ...turns().find((e) => e.params.clientUserMessageId === uuid)!.params, turn, reply: r };
 }
 const row = (id: string) => { const p = prefs.get(id)!; return [p.model, p.effort, p.route_pin]; };
-const VOICE = '\n\n(Sent by voice. The first lines of your reply are read aloud.)';
 
 test('a new Codex chat on Auto: the effort follows each message, the model stays, and the page hears its last words', async () => {
   meta.set('boss', 'codex');
@@ -267,8 +261,8 @@ test('a new Codex chat on Auto: the effort follows each message, the model stays
   const v = catalog.view(id)!;
   assert.deepEqual([v.boss, v.provider, v.model, v.effort, v.mode, v.autoRoute, v.routeNote], ['codex', 'codex', 'gpt-6-astra', 'xhigh', 'bypassPermissions', true, 'gpt-6-astra · xhigh: rated']);
   const judged = lines(JUDGED).length;
-  assert.equal((await say(id, `Codex, turn the lights off.${VOICE}`)).effort, 'low');
-  assert.equal(lines(JUDGED).length, judged, 'a small spoken command needs no judge');
+  assert.equal((await say(id, 'RATE sonnet/low list the files')).effort, 'low');
+  assert.equal(lines(JUDGED).length, judged + 1, 'every message is read once');
   assert.equal((await say(id, 'the judge has no answer to this')).effort, 'high');
   const start = lines(RPC).find((e) => e.method === 'thread/start')!.params;
   assert.equal(start.developerInstructions, 'THE CODEX SHEET');
@@ -286,7 +280,7 @@ test('its menu: model, effort and permissions of its own, each refusal in words,
   await no({ t: 'effort', effort: 'huge' }, /Unknown effort/);
   await no({ t: 'mode', mode: 'plan' }, /Codex has no plan mode/);
   await no({ t: 'mode', mode: 'auto' }, /Auto permissions exist only in a Claude chat/);
-  await no({ t: 'mode', mode: 'locked' }, /Only your phone being locked/);
+  await no({ t: 'mode', mode: 'locked' }, /Unknown permission mode/);
   await no({ t: 'retryClaude' }, /Claude does not run this chat/);
   for (const m of [{ t: 'effort', effort: 'max' }, { t: 'mode', mode: 'manual' }]) assert.equal((await desk.ask({ id, ...m })).ok, true);
   await no({ t: 'model', model: 'gpt-5.5' }, /gpt-5\.5 has no max effort/);
@@ -330,15 +324,13 @@ test('a setup saved for Codex: checked as Codex\'s, and its instruction goes in 
 test('what a launch hands the shim: Codex\'s side for its own chat, with no fallback and none of Claude\'s flags; nothing of it for a stand-in', () => {
   const launch = (st: object, mode: string | null = null) => { const id = randomUUID(); prefs.set(id, { created_by: 'ui', cwd: dir }); atomicJson(statePath(config.dataDir, id), st); return buildClaudeLaunch(id, { resume: false, cwd: dir, launch: { model: null, effort: null, mode } }, { args: [], env: {} }, {}, { sock: 's', exitFile: 'e' }) as any; };
   const own = launch({ provider: 'codex', boss: 'codex' });
-  assert.deepEqual([own.fallback.enabled, own.codex.bin, own.codex.model, own.codex.rules, own.codex.bridge, own.codex.locked, own.codex.name, own.gemini, own.args.includes('haiku')], [false, codex, 'gpt-6-astra', rules, bridge, false, 'Codex', undefined, false]);
+  assert.deepEqual([own.fallback.enabled, own.codex.bin, own.codex.model, own.codex.rules, own.codex.bridge, own.codex.name, own.gemini, own.args.includes('haiku')], [false, codex, 'gpt-6-astra', rules, bridge, 'Codex', undefined, false]);
   assert.deepEqual([own.codex.workspace.map((w: any) => w.name), !!own.codex.council], [['google', 'asana'], true]);
   const standIn = launch({ provider: 'codex', retryAt: 5 });
   assert.deepEqual([standIn.fallback.enabled, standIn.codex, standIn.args.includes('haiku')], [true, undefined, true]);
-  const locked = launch({ provider: 'codex', boss: 'codex' }, 'locked');
-  assert.deepEqual([locked.fallback.enabled, locked.fallback.mode, locked.codex.locked, locked.codex.bridge, locked.codex.council, locked.codex.workspace], [false, 'locked', true, '', null, []]);
 });
 
-test('the Codex sheet: shown, refreshed and watched like Gemini\'s, and never on a locked phone', async () => {
+test('the Codex sheet: shown, refreshed and watched like Gemini\'s', async () => {
   meta.set('boss', 'claude');
   monitor.syncRules();
   assert.deepEqual([entry.get()!.state, entry.get()!.detail], ['ready', 'Not written yet. It is needed once Codex runs chats.'], 'Codex may be here only to stand in');
@@ -352,7 +344,6 @@ test('the Codex sheet: shown, refreshed and watched like Gemini\'s, and never on
   assert.equal((await preview())[1].path, config.geminiRules, 'Gemini\'s when it does not say');
   assert.equal((await preview('?boss=gemini'))[1].path, config.geminiRules);
   assert.equal((await preview('?boss=claude'))[0], 400);
-  assert.equal((await preview('?boss=codex&locked=1'))[0], 403);
   const r = await desk.ask({ t: 'healthRefreshRules', boss: 'codex' });
   assert.deepEqual([r.ok, r.sum, fs.readFileSync(sheetOut, 'utf8')], [true, renderCodexRules(opts).sum, renderCodexRules(opts).text]);
   assert.equal(entry.get()!.state, 'ready');
@@ -362,8 +353,6 @@ test('the Codex sheet: shown, refreshed and watched like Gemini\'s, and never on
   assert.deepEqual([entry.get()!.state, entry.get()!.detail], ['warn', 'Codex rules are older than CLAUDE.md or codex/*.md. Refresh to update new Codex chats.']);
   writeCodexRules(sheetOut, opts);
   assert.equal(checkCodexRules(sheetOut, opts).status, 'current');
-  const phone = await page(true);
-  assert.match((await phone.ask({ t: 'healthRefreshRules', boss: 'codex' })).error, /Unlock your phone/);
   fs.rmSync(opts.claudeMd); fs.mkdirSync(opts.claudeMd);
   assert.match((await desk.ask({ t: 'healthRefreshRules', boss: 'codex' })).error, /^Codex rules were not refreshed: Codex rules source .* could not be read/);
 });
@@ -373,38 +362,4 @@ test('a page is told of all three: their names, the switch, and the models Codex
   const h = (await page()).hello();
   assert.deepEqual([h.boss, h.names.codex, h.codexModels.map((m: any) => m.id), h.codexModels.at(-1).efforts.includes('max')], ['codex', 'Codex', [...CODEX_MODELS], false]);
   assert.equal(h.guide.codexRules.path, rules);
-});
-
-test('a locked phone and a Codex chat that is running: refused, and the chat is left as it was', async () => {
-  const id = randomUUID();
-  await say(id, 'Hello', { model: 'gpt-5.6-sol', effort: 'low' });
-  const rt = engine.runtimes.get(id), phone = await page(true), said = turns().length;
-  assert.match((await phone.ask({ t: 'send', id, uuid: randomUUID(), text: 'Lights on' })).error, /Codex cannot be held to a locked phone's limits/);
-  assert.deepEqual([engine.runtimes.get(id) === rt, turns().length, prefs.get(id)!.archived], [true, said, 0]);
-});
-
-test('a locked phone that would reach Codex is refused before anything moves: files stay with the chat they were given to, and nothing is made', async () => {
-  const filesDir = path.join(config.dataDir, 'files'), from = randomUUID(), fid = 'AbCdEf012345', kept = path.join(filesDir, from, fid, 'note.txt');
-  fs.mkdirSync(path.dirname(kept), { recursive: true }); fs.writeFileSync(kept, 'mine');
-  const phone = await page(true), said = turns().length;
-  const refused = async (t: string, id: string, why: RegExp, more: object = {}) => {
-    const before = [prefs.get(id), fs.existsSync(statePath(config.dataDir, id)) && fs.readFileSync(statePath(config.dataDir, id), 'utf8')];
-    const r = await phone.ask({ t, id, uuid: randomUUID(), text: 'Look at this', files: [{ id: fid, sid: from }], ...more });
-    assert.equal(r.ok, false); assert.match(r.error, why);
-    assert.deepEqual([fs.readFileSync(kept, 'utf8'), fs.existsSync(path.join(filesDir, id))], ['mine', false], 'the file is where it was');
-    assert.deepEqual([prefs.get(id), fs.existsSync(statePath(config.dataDir, id)) && fs.readFileSync(statePath(config.dataDir, id), 'utf8')], before, 'and so is all that is kept of the chat');
-    return before;
-  };
-  const NO = /^Codex cannot be held to a locked phone's limits\. Unlock your phone, or switch to Claude or Gemini\.$/;
-  meta.set('boss', 'codex');
-  assert.deepEqual(await refused('new', randomUUID(), NO), [undefined, false], 'the switch is on Codex');
-  meta.set('boss', 'claude');
-  assert.deepEqual(await refused('new', randomUUID(), NO, { text: 'Codex, look at this' }), [undefined, false], 'called by its name');
-  assert.deepEqual(await refused('new', randomUUID(), NO, { text: `Look at this${VOICE}`, boss: 'codex' }), [undefined, false], 'called by voice');
-
-  const made = (st: object) => { const id = randomUUID(); prefs.set(id, { created_by: 'ui', cwd: dir }); atomicJson(statePath(config.dataDir, id), st); return id; };
-  const own = made({ provider: 'codex', boss: 'codex' });
-  for (const t of ['send', 'new']) await refused(t, own, NO); // a new chat asked for twice is the chat it became
-  for (const st of [{ provider: 'codex', retryAt: Date.now() + 60_000 }, { provider: 'codex' }]) await refused('send', made(st), /^Codex runs this chat until Claude's limit resets/);
-  assert.equal(turns().length, said);
 });

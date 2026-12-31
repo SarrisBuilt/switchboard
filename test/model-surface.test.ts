@@ -17,15 +17,14 @@ import { subsystemName } from '../web/src/health-view.ts';
 
 const port = await new Promise<number>((done) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as net.AddressInfo).port; s.close(() => done(p)); }); });
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-surface-'));
-const PUB = 'chat.example.com';
 // Set before the server modules load: they read the environment once. The rules path is a decoy, so nothing here can reach the real sheet.
 Object.assign(process.env, {
   SB_DATA: dir, SB_RUN: path.join(dir, 'run'), SB_PORT: String(port), SB_ROUTER_CMD: '', SB_CLAUDE_DIR: path.join(dir, 'claude-home'), SB_CWD: dir,
-  SB_PUBLIC_ORIGIN: `https://${PUB}`, SB_GEMINI_RULES: path.join(dir, 'decoy-rules.md'), SB_GEMINI_BIN: path.join(dir, 'no-agy'), SB_POLICY_RESOLVER: path.join(dir, 'no-resolver.mjs'),
+  SB_GEMINI_RULES: path.join(dir, 'decoy-rules.md'), SB_GEMINI_BIN: path.join(dir, 'no-agy'), SB_POLICY_RESOLVER: path.join(dir, 'no-resolver.mjs'),
 });
-const { meta, prefs, authDb } = await import('../server/db.ts');
-const { startServer, LOCKED_NOTE } = await import('../server/http.ts');
-const { lockedGeminiPrompt, CODEX_FALLBACK_PROMPT } = await import('../server/provider.ts');
+const { meta, prefs } = await import('../server/db.ts');
+const { startServer } = await import('../server/http.ts');
+const { CODEX_FALLBACK_PROMPT } = await import('../server/provider.ts');
 const { handoffIncomingNote, atomicJson, statePath } = await import('../server/provider-state.ts');
 const { ORIGIN_KINDS } = await import('../server/transcript.ts');
 const { branchNote } = await import('../server/engine.ts');
@@ -37,7 +36,6 @@ const { Catalog } = await import('../server/catalog.ts');
 const { Ownership } = await import('../server/ownership.ts');
 const { config } = await import('../server/config.ts');
 const { renderGeminiRules, checkGeminiRules, writeGeminiRules, rulesHealthItem, rulesMonitor, defaultRulesSources, renderCodexRules } = await import('../server/gemini-rules.ts');
-const auth = await import('../server/auth.ts');
 const crew = await import('../server/crew.ts');
 
 const alive = setInterval(() => {}, 1000); // no timer under test holds a process open
@@ -97,8 +95,6 @@ const SURFACES: Record<string, [text: string, max: number]> = {
   'progress rubric': [text('server/progress-rubric.txt'), 3000],
   'filing rubric': [text('server/filing-rubric.txt'), 2450],
   'route rubric': [text('server/route-rubric.txt'), 2900],
-  LOCKED_NOTE: [LOCKED_NOTE, 580],
-  'locked Gemini prompt': [lockedGeminiPrompt('A'.repeat(24)), 260],
   CODEX_FALLBACK_PROMPT: [CODEX_FALLBACK_PROMPT, 690],
   'branch note, forking': [branchNote('id', true), 880],
   'branch note, resumed': [branchNote('id', false), 800],
@@ -167,15 +163,6 @@ test('every text a worker is given lets it do a read-only review its task explic
   }
   assert.match(text('server/http.ts'), /does: 'Writes code and nothing else, unless its task explicitly asks for a read-only review\./);
   assert.match(boss('start_worker').description, /unless the task explicitly asks for a read-only review/);
-});
-
-test('a locked chat is told of no boss or council tool, and that commands, files and search are out', () => {
-  namesNoTool('the locked note', LOCKED_NOTE); namesNoTool('the locked Gemini prompt', lockedGeminiPrompt());
-  assert.match(lockedGeminiPrompt(), /^You are Gemini on the owner's locked phone\./);
-  assert.match(lockedGeminiPrompt('Max'), /^You are Max \(Gemini\) on the owner's locked phone\./);
-  assert.match(LOCKED_NOTE, /You cannot run commands, read files, search /);
-  assert.match(lockedGeminiPrompt(), /never try to run commands, read or write files, search the web, or start subagents\./);
-  assert.match(LOCKED_NOTE, /request_unlock/);
 });
 
 test('the sheet keeps the split: Gemini is the boss, Claude writes code only, Astra reviews and fact-checks', () => {
@@ -425,9 +412,9 @@ async function hub(t: TestContext, configured = true) {
   return { ...s, health, rules, refreshed: () => refreshed };
 }
 const local = `http://127.0.0.1:${port}`;
-/** A page's socket. `cookie`: a phone, signed in over the public hostname. */
-async function page(query = '', cookie?: string) {
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws${query}`, cookie ? { origin: `https://${PUB}`, headers: { host: PUB, cookie } } : { origin: local });
+/** A page's socket. */
+async function page() {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { origin: local });
   const heard: any[] = [], waits = new Map<number, (m: any) => void>(); let rid = 0;
   ws.on('message', (d) => { const m = JSON.parse(String(d)); if (m.t === 'res') waits.get(m.rid)?.(m); else heard.push(m); });
   await once(ws, 'open');
@@ -440,10 +427,6 @@ async function page(query = '', cookie?: string) {
   const pushed = (state: string) => until(() => heard.filter((m) => m.t === 'health').map((m) => m.health as HealthSnapshot).find((h) => h?.entries.rules.state === state), `rules ${state}`);
   return { ws, hello, heard, ask, pushed };
 }
-const signIn = () => {
-  const code = createHash('sha256').update(new URL(auth.createPairing().url).searchParams.get('pair')!).digest('hex');
-  return `${config.cookieName}=${auth.storePairing(code, { id: randomUUID(), publicKey: new Uint8Array([1]), counter: 0 }, 'Phone', { ip: 't', ua: 't' })}`;
-};
 const post = async (route: string, body: object) => {
   const r = await fetch(`${local}/api/${route}`, { method: 'POST', headers: { 'content-type': 'application/json', origin: local }, body: JSON.stringify(body) });
   return { status: r.status, body: await r.json() as any };
@@ -486,28 +469,6 @@ test('a hub given no way to refresh says so', async (t) => {
   const r = await p.ask(REFRESH);
   assert.deepEqual([r.ok, r.error], [false, 'Gemini rules refresh is not configured on this server.']);
   assert.equal((await post('boss', { boss: 'claude' })).status, 200, 'and the master switch still works');
-});
-
-test('a locked phone cannot refresh until it is unlocked', async (t) => {
-  const h = await hub(t), p = await page('?locked=1', signIn());
-  const r = await p.ask(REFRESH);
-  assert.deepEqual([r.ok, r.error, h.refreshed(), fs.existsSync(h.out)], [false, 'Unlock your phone to manage system health.', 0, false]);
-  await p.ask({ t: 'lock', on: false });
-  assert.deepEqual([(await p.ask(REFRESH)).ok, h.refreshed()], [true, 1]);
-});
-
-test('a phone whose sign-in has ended is cut off, and refreshes nothing', async (t) => {
-  const h = await hub(t);
-  for (const how of ['expired', 'signed out'] as const) {
-    const cookie = signIn(), p = await page('', cookie), closed = once(p.ws, 'close');
-    const real = authDb.sessionById;
-    if (how === 'expired') t.mock.method(authDb, 'sessionById', (id: string) => { const row = real.call(authDb, id) as any; return row && { ...row, expires_at: Date.now() - 1 }; });
-    else auth.signOut(cookie);
-    void p.ask(REFRESH);
-    assert.equal((await closed)[0], 4401, how);
-    t.mock.restoreAll();
-    assert.deepEqual([h.refreshed(), fs.existsSync(h.out)], [0, false], how);
-  }
 });
 
 test('what list_setups answers the boss has no long dash either', async (t) => {

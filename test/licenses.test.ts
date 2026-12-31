@@ -1,5 +1,4 @@
-// The web build carries the licenses of what is in it (vite.config.ts, scripts/copy-webauthn.mjs), and the server hands them out
-// to anybody the sign-in page is handed to. Built for real, into a folder of its own.
+// The web build carries the licenses of what is in it (vite.config.ts), and the server hands them out. Built for real, into a folder of its own.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -14,15 +13,14 @@ import { packageLicense } from '../vite.config.ts';
 const REPO = path.resolve(import.meta.dirname, '..'), dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sb-licenses-'))), dist = path.join(dir, 'dist');
 after(() => fs.rmSync(dir, { recursive: true, force: true }));
 const run = (...args: string[]) => execFileSync(process.execPath, args, { cwd: REPO, stdio: 'pipe' });
-run('scripts/copy-webauthn.mjs'); // as `npm run build` does, first
 run('node_modules/vite/bin/vite.js', 'build', '--outDir', dist, '--logLevel', 'error');
 const built = (f: string) => fs.readFileSync(path.join(dist, f), 'utf8'), LIST = 'THIRD-PARTY-LICENSES.txt';
 const GRANT = /Permission is hereby granted, free of charge/, DASH = String.fromCharCode(0x2014);
 
 test('every library and font in the build is in the list, with its version and its whole license', () => {
   const list = built(LIST), parts = new Map(list.split(/^={80}\n(?=\S+ \d)/m).slice(1).map((p) => [p.split(' ')[0], p]));
-  const mit = ['@simplewebauthn/browser', 'marked', 'react', 'react-dom', 'rolldown', 'scheduler', 'tailwindcss', 'vite'], ofl = ['@fontsource-variable/inter', '@fontsource/jetbrains-mono'];
-  assert.deepEqual([...parts.keys()], [...ofl, '@simplewebauthn/browser', 'dompurify', ...mit.slice(1)]);
+  const mit = ['marked', 'react', 'react-dom', 'rolldown', 'scheduler', 'tailwindcss', 'vite'], ofl = ['@fontsource-variable/inter', '@fontsource/jetbrains-mono'];
+  assert.deepEqual([...parts.keys()], [...ofl, 'dompurify', ...mit]);
   for (const [name, part] of parts) {
     const at = path.join(REPO, 'node_modules', name);
     assert.ok(part.startsWith(`${name} ${JSON.parse(fs.readFileSync(path.join(at, 'package.json'), 'utf8')).version}\n`), name);
@@ -41,15 +39,11 @@ test('every library and font in the build is in the list, with its version and i
   for (const [name, part] of parts) if (/\bMIT\b/.test(part)) for (const words of [GRANT, /THE SOFTWARE IS PROVIDED "AS IS"/]) assert.match(part, words, `${name} names MIT and has its text`);
 });
 
-test('every script and style sheet of the build says where the list is; the sign-in library has its license in it', () => {
+test('every script and style sheet of the build says where the list is, and nothing of the computer it was built on', () => {
   const assets = fs.readdirSync(path.join(dist, 'assets')).filter((f) => /\.(js|css)$/.test(f));
   assert.deepEqual(assets.map((f) => path.extname(f)).sort(), ['.css', '.js']);
   for (const f of assets) assert.ok(built(`assets/${f}`).startsWith(`/*! Third-party licenses: see /${LIST} */\n`), f);
-  const lib = built('auth/webauthn.js'), [head] = lib.split('*/', 1);
-  assert.match(head, /^\/\*!\n@simplewebauthn\/browser \d/);
-  assert.ok(head.includes(fs.readFileSync(path.join(REPO, 'node_modules/@simplewebauthn/browser/LICENSE.md'), 'utf8').trim()));
-  assert.match(lib, /SimpleWebAuthnBrowser/);
-  for (const f of [LIST, 'auth/webauthn.js', ...assets.map((a) => `assets/${a}`)]) {
+  for (const f of [LIST, ...assets.map((a) => `assets/${a}`)]) {
     assert.ok(!built(f).includes(DASH), `${f}: no long dash`);
     assert.ok(!built(f).includes(REPO) && !built(f).includes(os.homedir() + path.sep), `${f}: nothing of the computer it was built on`);
   }
@@ -76,10 +70,9 @@ test('a package with no license text ends the build', () => {
   assert.doesNotMatch(packageLicense(mixed, [theirs]), /Included in it/);
 });
 
-test('the server hands the list out as text, to a phone that is not signed in too', async (t) => {
+test('the server hands the list out as text, on either name of this computer, and to nobody else', async (t) => {
   const port = await new Promise<number>((done) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as net.AddressInfo).port; s.close(() => done(p)); }); });
-  const PUB = 'chat.example.com';
-  Object.assign(process.env, { SB_NO_DOTENV: '1', SB_DATA: path.join(dir, 'data'), SB_RUN: path.join(dir, 'run'), SB_PORT: String(port), SB_ROUTER_CMD: '', SB_PUBLIC_ORIGIN: `https://${PUB}` });
+  Object.assign(process.env, { SB_NO_DOTENV: '1', SB_DATA: path.join(dir, 'data'), SB_RUN: path.join(dir, 'run'), SB_PORT: String(port), SB_ROUTER_CMD: '' });
   const { config } = await import('../server/config.ts');
   (config as { webDist: string }).webDist = dist;
   const { startServer } = await import('../server/http.ts');
@@ -88,7 +81,6 @@ test('the server hands the list out as text, to a phone that is not signed in to
   if (!server.listening) await once(server, 'listening');
   t.after(() => server.shutdown(200));
   const get = (at: string, host: string) => new Promise<{ code?: number; type?: string; sniff?: unknown; body: string }>((done, no) => { http.get({ port, host: '127.0.0.1', path: at, headers: { host } }, (res) => { let body = ''; res.setEncoding('utf8').on('data', (d) => { body += d; }).on('end', () => done({ code: res.statusCode, type: res.headers['content-type'], sniff: res.headers['x-content-type-options'], body })); }).on('error', no); });
-  for (const host of [`127.0.0.1:${port}`, PUB]) assert.deepEqual(await get(`/${LIST}`, host), { code: 200, type: 'text/plain; charset=utf-8', sniff: 'nosniff', body: built(LIST) }, host);
-  const closed = await get('/build.json', PUB);
-  assert.ok(closed.code !== 200 && !closed.body.includes('build"'), 'the rest of the build still needs a sign-in');
+  for (const host of [`127.0.0.1:${port}`, `localhost:${port}`]) assert.deepEqual(await get(`/${LIST}`, host), { code: 200, type: 'text/plain; charset=utf-8', sniff: 'nosniff', body: built(LIST) }, host);
+  assert.equal((await get(`/${LIST}`, 'evil.test')).code, 421);
 });

@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { useStore, connect, routeFromHash, openSession, get, undoLast, isSession, inPhoneApp, requestDeviceUnlock, voiceLock, cancelPasscodePrompt } from './store';
+import { useStore, connect, routeFromHash, openSession, get, undoLast, isSession } from './store';
 import { Sidebar } from './Sidebar';
 import { SessionView } from './SessionView';
-import { Toasts, bossOf, useNow } from './ui';
-import { talk, isVoiceActive, onVoiceChange } from './voice';
-import { nameOf } from './called';
+import { Toasts, bossOf } from './ui';
 import { shouldAutoReload, manualReloadBlockReason, hasPendingUpdate, type ReloadSnap } from './reload';
 
 export function App() {
@@ -19,9 +17,6 @@ export function App() {
 
   useEffect(() => {
     connect();
-    // The home-screen Talk button opens /talk: straight into a voice chat. /talk?ptt=1 (the phone app): a new
-    // chat with the mic off, talked to by holding the power button.
-    if (location.pathname === '/talk') { const ptt = new URLSearchParams(location.search).get('ptt') === '1'; history.replaceState(null, '', '/#/'); void talk(ptt); }
     routeFromHash();
     window.addEventListener('popstate', routeFromHash);
     const onKey = (e: KeyboardEvent) => {
@@ -46,7 +41,6 @@ export function App() {
     <div className="flex h-full flex-col">
     <div className="ambient" aria-hidden="true"><i className="m-neutral" /><i className="m-gemini" /><i className="m-claude" /><i className="m-codex" /></div>
     <UpdateBar />
-    <LockBar />
     <div className="flex min-h-0 flex-1 md:gap-3 md:p-3">
       <div className={`${current ? 'hidden md:block' : 'block'} h-full w-full md:w-80 md:shrink-0 lg:w-[22rem]`}>
         <Sidebar searchRef={searchRef} />
@@ -58,37 +52,6 @@ export function App() {
       <Toasts />
     </div>
   );
-}
-
-const LOCK_BUTTON = 'shrink-0 rounded-md border border-line px-3 py-1 text-xs font-bold text-ink hover:bg-sunk max-md:py-2';
-/** Locked: what still works, and the ways out; asked for the passcode, just that. Open by the spoken passcode: for how long, and the way back. */
-function LockBar() {
-  const locked = useStore((s) => s.phoneLocked);
-  const until = useStore((s) => s.voiceUntil);
-  const passcode = useStore((s) => s.voicePasscodeConfigured);
-  const prompt = useStore((s) => s.passcodePrompt);
-  if (!locked && until === null) return null;
-  if (locked && prompt) return (
-    <div className="safe-t border-b border-line bg-panel">
-      <div role="status" className="flex items-center justify-between gap-3 px-4 py-2 text-sm">
-        <strong className="min-w-0">Say your passcode to continue</strong>
-        <button onClick={() => void cancelPasscodePrompt(prompt.id)} className={LOCK_BUTTON}>Cancel</button>
-      </div>
-    </div>
-  );
-  return (
-    <div className="safe-t border-b border-line bg-panel">
-      <div className="flex items-center justify-between gap-3 px-4 py-2 text-sm text-mute">
-        {locked ? <span className="min-w-0">Phone locked: talking, and only the tools set up for a locked phone. Say {nameOf('claude')} or {nameOf('gemini')}, or hold the power button to talk. {nameOf('codex')} cannot answer a locked phone. Unlock for everything else{passcode ? ', or say “unlock” and your passcode' : ''}.</span> : <VoiceLeft until={until!} />}
-        {locked ? inPhoneApp && <button onClick={() => requestDeviceUnlock()} className={LOCK_BUTTON}>Unlock phone</button>
-          : <button onClick={() => void voiceLock()} className={LOCK_BUTTON}>Lock now</button>}
-      </div>
-    </div>
-  );
-}
-function VoiceLeft({ until }: { until: number }) {
-  const left = Math.max(1, Math.ceil((until - useNow(30_000)) / 60_000));
-  return <span className="min-w-0">Voice unlocked (expires in {left}m)</span>;
 }
 
 // ---------- a new web build ----------
@@ -115,7 +78,6 @@ function snapshot(): ReloadSnap {
     hasDraftAttachments: draftAttachments(s),
     hasInFlightOutbox: inFlight(s),
     hasOutboxImages: outboxImages(s),
-    voiceActive: isVoiceActive(),
     inputFocused: !!el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable),
     dialogOpen: !!document.querySelector('dialog[open]'),
     alreadyReloadedBuild: reloaded,
@@ -157,20 +119,18 @@ function UpdateBar() {
     // Checked once the event is over: moving from one field to the next blurs one before it focuses the other.
     let timer = 0;
     const soon = () => { clearTimeout(timer); timer = window.setTimeout(check, 0); };
-    const offVoice = onVoiceChange(soon);
     window.addEventListener('focusin', soon);
     window.addEventListener('focusout', soon);
     document.addEventListener('close', soon, true); // a <dialog> closing
     document.addEventListener('visibilitychange', soon);
     const dialogs = new MutationObserver(soon); // a <dialog> opening or closing, however it happens
     dialogs.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['open'] });
-    // A spoken message's wait expires without a word: look again now and then.
+    // Something may have changed without a word: look again now and then.
     const slow = window.setInterval(check, 30_000);
     check();
     return () => {
       clearTimeout(timer);
       clearInterval(slow);
-      offVoice();
       window.removeEventListener('focusin', soon);
       window.removeEventListener('focusout', soon);
       document.removeEventListener('close', soon, true);

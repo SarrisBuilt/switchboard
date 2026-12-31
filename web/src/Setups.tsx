@@ -24,8 +24,7 @@ export function SetupsPanel({ boss, onClose }: { boss: Setup['boss']; onClose: (
   const [saving, setSaving] = useState(false);
   const saveCtl = useRef<AbortController | null>(null);
   const saveSeq = useRef(0);
-  const phoneLocked = useStore((s) => s.phoneLocked);
-  const [preview, setPreview] = useState(false); // closes itself when the phone locks
+  const [preview, setPreview] = useState(false);
   const [sure, setSure] = useState<string | null>(null); // a delete is asked twice: it cannot be undone
   useEffect(() => () => { saveSeq.current++; saveCtl.current?.abort(); }, []);
   const famName = (id: string | null) => fams.find((f) => f.id === id)?.name ?? id ?? 'default';
@@ -109,7 +108,7 @@ export function SetupsPanel({ boss, onClose }: { boss: Setup['boss']; onClose: (
           <textarea rows={4} maxLength={4000} value={edit.prompt ?? ''} onChange={(e) => put({ prompt: e.target.value })} className={FIELD} />
         </label>
         {edit.boss === 'claude' && <p className="col-span-2 text-[11px] text-faint">When {nameOf('gemini')} starts a {nameOf('claude')} worker with this setup, the note and the extra instruction are used. The worker's model and effort always come from the server's settings.</p>}
-        {!phoneLocked && (edit.boss !== 'claude' || !!edit.prompt?.trim()) && <div className="col-span-2"><button type="button" onClick={() => setPreview(true)} className={BTN}>Preview rules</button></div>}
+        {(edit.boss !== 'claude' || !!edit.prompt?.trim()) && <div className="col-span-2"><button type="button" onClick={() => setPreview(true)} className={BTN}>Preview rules</button></div>}
       </fieldset>
       {confirmDiscard && dirty && !saving && (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-xs text-warn-ink">

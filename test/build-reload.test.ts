@@ -31,7 +31,7 @@ test('readBuild falls back to a hash of index.html, and null when neither is the
 
 const idle: ReloadSnap = {
   pageBuild: 'old', targetBuild: 'new', hasDraftText: false, hasDraftAttachments: false, hasInFlightOutbox: false,
-  hasOutboxImages: false, voiceActive: false, inputFocused: false, dialogOpen: false, alreadyReloadedBuild: null, canPersistGuard: true,
+  hasOutboxImages: false, inputFocused: false, dialogOpen: false, alreadyReloadedBuild: null, canPersistGuard: true,
 };
 const snap = (over: Partial<ReloadSnap>) => ({ ...idle, ...over });
 
@@ -54,7 +54,6 @@ test('anything that would be lost or interrupted holds the reload back', () => {
     [{ hasDraftAttachments: true }, 'Attached pictures or files would be cleared'],
     [{ hasInFlightOutbox: true }, 'Waiting for a message to finish sending'],
     [{ hasOutboxImages: true }, 'Unsent pictures would be cleared'],
-    [{ voiceActive: true }, 'Finish voice recording or playback first'],
     [{ inputFocused: true }, 'Finish typing'],
     [{ dialogOpen: true }, 'Close the open dialog'],
   ];
@@ -72,7 +71,6 @@ test('a tap on Reload is allowed past a text draft, a focused field or a dialog,
   assert.equal(manualReloadBlockReason(snap({ hasDraftAttachments: true })), 'Attached pictures or files would be cleared');
   assert.equal(manualReloadBlockReason(snap({ hasInFlightOutbox: true })), 'Waiting for a message to finish sending');
   assert.equal(manualReloadBlockReason(snap({ hasOutboxImages: true })), 'Unsent pictures would be cleared');
-  assert.equal(manualReloadBlockReason(snap({ voiceActive: true })), 'Finish voice recording or playback first');
 });
 
 test('a build already reloaded for once is not reloaded again by itself, but the bar stays', () => {

@@ -6,7 +6,6 @@ import type { BossFilter } from './boss-filter';
 import { applyEvent, openTarget, stillCurrent } from './drawer';
 import { DEFAULT_NAMES, chatBoss, fullNameOf, isBoss, nameOf, setNames, type Boss } from './called';
 import { updateBuildFor } from './reload';
-import { createLockGuard, nextLockState, phoneLockFrom, reconcileServerLock } from './lock-guard';
 import type { DeliveryIssue, HealthSnapshot } from './health-view';
 import { applyGuideMessage, type GuidePaths } from './guide';
 
@@ -78,7 +77,7 @@ export const MODES: [string, string][] = [
   ['acceptEdits', 'Accept edits, ask for the rest'],
   ['manual', 'Manual approvals'],
 ];
-export const modeLabel = (m: string) => (m === 'plan' ? 'Plan mode' : m === 'locked' ? 'Locked phone: only its own tools' : MODES.find(([k]) => k === m)?.[1] ?? m);
+export const modeLabel = (m: string) => (m === 'plan' ? 'Plan mode' : MODES.find(([k]) => k === m)?.[1] ?? m);
 export type Interaction = { requestId: string; tool: string; input: any; at: number };
 export type BgTask = { task_id: string; description?: string; task_type?: string };
 export type Group = { id: string; name: string; sort: number; n: number };
@@ -113,10 +112,7 @@ export type ToolUse = { name: string; note: string; used: number | null; limit: 
 export type Usage = {
   byModel: { since: number; rolling: boolean; at: number; models: { model: string; replies: number; tokens: number; out: number }[] };
   others: { items: ToolUse[]; at: number; failed: boolean } | null; // null = this instance reads no other tools
-  phone?: { used: number; limit: number; perDay: number; days: number }; // new texts and calls sent through the phone
 };
-
-export type Device = { id: string; name: string | null; createdAt: number; lastUsedAt: number | null; activeSessions: number; lastSeenAt: number | null };
 
 export type { HealthState, HealthItem, DeliveryIssue, HealthProblem, HealthSnapshot } from './health-view';
 export type { GuidePaths } from './guide';
@@ -130,11 +126,7 @@ export type RulesPreview = { status: 'current' | 'stale' | 'missing' | 'unreadab
 export type SidebarTab = 'all' | 'active' | 'recent';
 
 type State = {
-  via: 'local' | 'public' | 'tailnet';
-  publicOrigin: string;
-  pushKey: string; // what a browser subscribes to alerts with
-  // Alerts with the app closed, on this device: null = this browser cannot do them.
-  alerts: 'on' | 'off' | null;
+  via: 'local' | 'tailnet';
   compact: CompactRule; // the automatic compaction rule (a limit of 0 = off)
   router: boolean; // auto-pick is set up on the server
   connected: boolean;
@@ -143,7 +135,7 @@ type State = {
   sessions: Record<string, Session>;
   groups: Group[];
   rate: any; // the plan limits as Claude last reported them (limits.ts makes them ready to show)
-  health: HealthSnapshot | null; // null = no reading yet, or the phone is locked
+  health: HealthSnapshot | null; // null = no reading yet
   // What the owner's other systems did (the Fleet screen). undefined = not asked yet, null = this instance reads none.
   fleet: Fleet | null | undefined;
   current: string | null; // a session id, a page ('new', 'fleet'), or null
@@ -171,16 +163,8 @@ type State = {
   // Messages not yet seen in the transcript, per session. Kept apart from the open
   // conversation so switching sessions or reloading never loses one (or its id).
   outbox: Record<string, Pending[]>;
-  // Inside the phone app: the phone is locked (true until the app says otherwise). Every chat can still be read and
-  // talked to, but the server answers with the locked limits (only the tools set up for it).
-  // False too while the spoken passcode has it open: then voiceUntil says until when.
-  phoneLocked: boolean;
-  voiceUntil: number | null;
-  voicePasscodeConfigured: boolean;
-  passcodePrompt: PasscodePrompt | null; // a chat asked for the passcode, to go on with what they asked of it
-  lockGen: number; // how many times the phone has locked or unlocked: what was asked for in an earlier one is not shown
-  workerPolicy: WorkerPolicyInfo | null; // null = not told yet, or the phone is locked
-  guide: GuidePaths | null; // where the owner's files live; null = not told yet, or the phone is locked
+  workerPolicy: WorkerPolicyInfo | null; // null = not told yet
+  guide: GuidePaths | null; // where the owner's files live; null = not told yet
   defaultCwd: string; // where new chats start; '' the same
   // The master switch: who runs every chat made from now on. The whole screen takes that boss's look.
   boss: Boss;
@@ -196,7 +180,7 @@ type State = {
 const saved = (() => { try { return JSON.parse(localStorage.getItem('sb.ui') ?? '{}'); } catch { return {}; } })();
 
 let state: State = {
-  via: 'local', publicOrigin: '', pushKey: '', alerts: null, compact: NO_RULE, router: false,
+  via: 'local', compact: NO_RULE, router: false,
   connected: false, everConnected: false, loaded: false, sessions: {}, groups: [], rate: null, health: null, fleet: undefined,
   current: null, conv: null, drawerId: null, drawerConv: null, toasts: [], query: '', hits: null,
   sidebarTab: ['active', 'recent'].includes(saved.sidebarTab) ? saved.sidebarTab : 'all',
@@ -208,9 +192,7 @@ let state: State = {
   newDraft: { name: '', groupId: null, contextId: null, model: saved.autoSeen ? saved.launch?.model ?? 'auto' : 'auto', effort: saved.launch?.effort ?? '', mode: saved.launch?.mode ?? 'bypassPermissions', gmodel: saved.geminiAutoSeen ? saved.launch?.gmodel ?? 'auto' : 'auto', geffort: saved.launch?.geffort ?? 'high', cmodel: saved.launch?.cmodel ?? 'auto', ceffort: saved.launch?.ceffort ?? '', setupId: null },
   linked: null, linking: false,
   drafts: {}, outbox: {}, newId: crypto.randomUUID(),
-  phoneLocked: !!(window as unknown as { SwitchboardPhone?: unknown }).SwitchboardPhone,
-  voiceUntil: null, voicePasscodeConfigured: false, passcodePrompt: null,
-  lockGen: 0, workerPolicy: null, guide: null, defaultCwd: '',
+  workerPolicy: null, guide: null, defaultCwd: '',
   boss: 'claude', names: DEFAULT_NAMES, setups: [], gemini: GEMINI_FALLBACK, codexModels: CODEX_FALLBACK, updateBuild: null,
 };
 const listeners = new Set<() => void>();
@@ -219,14 +201,8 @@ function set(patch: Partial<State> | ((s: State) => Partial<State>)) {
   for (const l of listeners) l();
 }
 export const get = () => state;
-/** The phone is locked, and they are told so: a change is not even asked for. The server refuses it too (http.ts). */
-const lockedOut = (what = 'change that') => { if (state.phoneLocked) toast(`Unlock your phone to ${what}.`); return state.phoneLocked; };
-/** The pages a locked phone may not open, and what opening one is called. */
-const SHUT_PAGES = { fleet: 'open the fleet' };
-type ShutPage = keyof typeof SHUT_PAGES;
-const isShutPage = (c: string | null): c is ShutPage => !!c && Object.hasOwn(SHUT_PAGES, c);
 /** Is this what `current` holds a session, and not a page of the app's own? */
-export const isSession = (c: string | null): c is string => !!c && c !== 'new' && !isShutPage(c);
+export const isSession = (c: string | null): c is string => !!c && c !== 'new' && c !== 'fleet';
 export function useStore<T>(sel: (s: State) => T): T {
   return useSyncExternalStore((l) => { listeners.add(l); return () => listeners.delete(l); }, () => sel(state));
 }
@@ -257,7 +233,6 @@ function dropped(sock: WebSocket) {
   if (ws !== sock) return;
   ws = null;
   set({ connected: false });
-  if (phone && deviceLocked) applyPhoneLock(true, false); // the server ends what the passcode opened when this page comes back (connect)
   for (const cb of waiting.values()) cb({ ok: false, error: 'Connection lost', lost: true });
   waiting.clear();
   reconnectTimer = window.setTimeout(connect, backoff);
@@ -268,27 +243,19 @@ function dropped(sock: WebSocket) {
 export function connect() {
   clearTimeout(reconnectTimer);
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
-  // The phone app's page always connects as locked, and says otherwise once the line is up: should the phone lock while
-  // it connects, the server's first word (hello) has already left out what a locked phone may not have.
-  const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws${phone ? '?locked=1' : ''}`;
+  const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
   const sock = ws = new WebSocket(url);
   sock.onopen = () => {
     if (ws !== sock) return;
     backoff = 500; set({ connected: true, everConnected: true });
-    if (phone) tellLock(); // before anything opens: until this the server takes the phone for locked
     if (isSession(state.current)) subscribe(state.current, state.conv?.focus);
     // The drawer comes back after the chat, once the list says its worker is still there (restoreDrawer).
   };
-  sock.onclose = (ev) => {
-    if (ws !== sock) return; // replaced: whatever ended it, the line in use has its own say
-    // The server ends a signed-in socket when its session ends: back to the sign-in page.
-    if (ev.code === 4401) { location.href = '/auth/'; return; }
-    dropped(sock);
-  };
+  sock.onclose = () => dropped(sock); // one that was replaced has no say any more
   sock.onmessage = (ev) => { if (ws === sock) onMessage(JSON.parse(ev.data)); };
 }
 
-// A phone that slept can come back to a line that is dead but still says it is open, or to a long wait for the next try.
+// A computer or phone that slept can come back to a line that is dead but still says it is open, or to a long wait for the next try.
 const AWAY_MS = 5000, PING_MS = 3000;
 let hiddenAt = 0;
 let probing: WebSocket | null = null;
@@ -330,56 +297,8 @@ function request(m: object): Promise<any> {
   });
 }
 
-/** Rules text is asked for through this: no answer reaches a phone that locked meanwhile. */
-const rulesGuard = createLockGuard(() => ({ locked: state.phoneLocked, gen: state.lockGen }));
-
-/** Listeners for what the server says (voice.ts listens for finished turns and questions). */
-export const heard = new Set<(m: any) => void>();
-
-// Inside the Android phone app, the app offers window.SwitchboardPhone (only to this site's own
-// page): the phone's message alerts come up through it, and Claude's replies go down through it to
-// be sent by the app (server/inbox.ts). Anywhere else it does not exist and none of this runs.
-type Bridge = { postMessage(s: string): void; onmessage: ((e: { data: string }) => void) | null };
-const phone = (window as unknown as { SwitchboardPhone?: Bridge }).SwitchboardPhone;
-/** What the app says besides the inbox (voice.ts listens for the power button). */
-export const phoneSaid = new Set<(m: any) => void>();
-export const toPhone = (m: object) => phone?.postMessage(JSON.stringify(m));
-/** Running inside the phone app. */
-export const inPhoneApp = !!phone;
 /** The background a #/new?context=<id> address attaches. */
 const linkIn = (hash: string) => hash.match(/^#\/new\?context=(\w[\w.:-]{0,63})$/)?.[1];
-/** The Fleet, asked for before anybody said how the phone stands (its page starts out as locked): opened once it turns out to be unlocked. */
-let pageWanted: ShutPage | null = null;
-/** Inside the app: the phone itself is locked, whatever the spoken passcode has open. */
-let deviceLocked = !!phone;
-/** How the phone stands, to the server. Counted until answered: what the server says of the lock before that is out of date (phoneLockFrom). */
-let lockAsks = 0;
-function tellLock() {
-  lockAsks++;
-  void request({ t: 'lock', on: deviceLocked }).then(() => { lockAsks--; }); // unlocked, the server answers with what it kept back ('lock', 'policy', 'guide', 'sessions', 'health')
-}
-/** Shared lock transition for both the native phone bridge and server-pushed lock updates to sibling pages of the same sign-in. The open chat stays open. */
-function applyPhoneLock(locked: boolean, notifyServer: boolean, voiceUntil: number | null = null) {
-  const next = nextLockState({ locked: state.phoneLocked, gen: state.lockGen }, locked);
-  set({ phoneLocked: next.locked, lockGen: next.gen, voiceUntil: locked ? null : voiceUntil, ...(locked ? { health: null, workerPolicy: null, guide: null, defaultCwd: '' } : {}) });
-  if (locked) { rulesGuard.abortAll(); closeDrawer(); if (isShutPage(state.current)) routeFromHash(); }
-  if (notifyServer) tellLock();
-  // A link followed while the page still took the phone for locked (it starts that way) attaches its background now.
-  if (!locked && pageWanted) select(pageWanted);
-  pageWanted = null;
-  const link = linkIn(location.hash);
-  if (next.changed && !locked && link && !state.linked && !state.linking) void openLinked(link);
-}
-if (phone) setTimeout(() => toPhone({ op: 'lock?' }));  // the app answers with { op: 'lock', locked }
-if (phone) phone.onmessage = (e) => {
-  let r: any;
-  try { r = JSON.parse(e.data); } catch { return; }
-  if (r?.op === 'lock') { deviceLocked = r.locked !== false; applyPhoneLock(deviceLocked, true); return; }
-  for (const f of phoneSaid) f(r);
-  if (r?.op === 'items') void request({ t: 'inbox', phone: r.phone, listening: r.listening, items: r.items });
-  else if (r?.op === 'result') void request({ t: 'inboxResult', op: r.id, err: r.err ?? null, data: r.data, unknown: r.unknown === true });
-};
-
 /** The server's web build: other than the one this bundle was made by means an update is waiting; the same one clears a stale wait. */
 function noteBuild(build: unknown) {
   const next = updateBuildFor(typeof __SB_BUILD__ === 'string' ? __SB_BUILD__ : null, build);
@@ -392,51 +311,28 @@ const byId = (list: Session[]): Record<string, Session> => Object.fromEntries(li
 function restoreDrawer() {
   if (!state.drawerId) return;
   const w = state.sessions[state.drawerId];
-  if (w && !w.archived && !state.phoneLocked) void peek(state.drawerId); else closeDrawer();
+  if (w && !w.archived) void peek(state.drawerId); else closeDrawer();
 }
 
 function onMessage(m: any) {
-  for (const f of heard) f(m);
   switch (m.t) {
     case 'res': waiting.get(m.rid)?.(m); waiting.delete(m.rid); return;
-    case 'inboxSend': phone?.postMessage(JSON.stringify({ op: 'reply', id: m.op, phone: m.phone, item: m.id, text: m.text })); return;
-    case 'phoneAsk': phone?.postMessage(JSON.stringify({ ...m.args, op: m.kind, id: m.op })); return;
     case 'hello': {
       const n = { claude: String(m.names?.claude || DEFAULT_NAMES.claude), gemini: String(m.names?.gemini || DEFAULT_NAMES.gemini), codex: String(m.names?.codex || DEFAULT_NAMES.codex) };
-      setNames(n.claude, n.gemini, m.names?.heard, n.codex);
-      // A browser page that disconnected before a sibling locked learns the sign-in's authoritative lock state on reconnect.
-      if (!phone && typeof m.locked === 'boolean') applyPhoneLock(m.locked, false, m.voiceUntil ?? null);
-      // The phone app's page connects as locked (connect): unlocked, its health, workers' limits and a list again are right behind this.
-      set({ loaded: true, voicePasscodeConfigured: m.voicePasscode === true, passcodePrompt: m.passcodePrompt ?? null, sessions: byId(m.sessions), health: state.phoneLocked ? null : (m.health ?? null), workerPolicy: state.phoneLocked ? null : (m.workerPolicy ?? null), guide: state.phoneLocked ? null : (m.guide ?? null), defaultCwd: state.phoneLocked ? '' : (typeof m.defaultCwd === 'string' ? m.defaultCwd : ''), groups: m.groups, rate: m.rate, via: m.via ?? 'local', publicOrigin: m.publicOrigin ?? '', pushKey: m.pushKey ?? '', compact: { ...NO_RULE, ...(m.compact ?? {}) }, router: !!m.router, boss: isBoss(m.boss) ? m.boss : 'claude', names: n, setups: Array.isArray(m.setups) ? m.setups : [], gemini: Array.isArray(m.gemini) && m.gemini.length ? m.gemini : GEMINI_FALLBACK, codexModels: Array.isArray(m.codexModels) && m.codexModels.length ? m.codexModels : CODEX_FALLBACK });
-      if (!phone) restoreDrawer(); // there it comes back with that list
-      void syncAlerts();
+      setNames(n);
+      set({ loaded: true, sessions: byId(m.sessions), health: m.health ?? null, workerPolicy: m.workerPolicy ?? null, guide: m.guide ?? null, defaultCwd: typeof m.defaultCwd === 'string' ? m.defaultCwd : '', groups: m.groups, rate: m.rate, via: m.via ?? 'local', compact: { ...NO_RULE, ...(m.compact ?? {}) }, router: !!m.router, boss: isBoss(m.boss) ? m.boss : 'claude', names: n, setups: Array.isArray(m.setups) ? m.setups : [], gemini: Array.isArray(m.gemini) && m.gemini.length ? m.gemini : GEMINI_FALLBACK, codexModels: Array.isArray(m.codexModels) && m.codexModels.length ? m.codexModels : CODEX_FALLBACK });
+      restoreDrawer();
       void loadFleet();
-      phone?.postMessage(JSON.stringify({ op: 'hello' }));  // the app answers with the phone's whole list
       noteBuild(m.build);
       return;
     }
     case 'build': noteBuild(m.build); return;
-    case 'lock': {
-      if (phone) { const to = phoneLockFrom(deviceLocked, lockAsks > 0, m); if (to && (to.locked !== state.phoneLocked || to.voiceUntil !== state.voiceUntil)) applyPhoneLock(to.locked, false, to.voiceUntil); return; }
-      if (reconcileServerLock(false, { locked: state.phoneLocked, gen: state.lockGen }, m.on !== false).changed) applyPhoneLock(m.on !== false, false, m.voiceUntil ?? null);
-      else set({ voiceUntil: m.voiceUntil ?? null });
-      return;
-    }
-    case 'passcodePrompt': set({ passcodePrompt: m.prompt ?? null }); return;
-    case 'voicePasscode': set({ voicePasscodeConfigured: m.configured === true }); return;
-    case 'sessions': set({ loaded: true, sessions: byId(m.sessions) }); restoreDrawer(); return;
     case 'session': {
-      const before = state.sessions[m.id];
       set((s) => {
         const sessions = { ...s.sessions };
         if (m.s) sessions[m.id] = m.s; else delete sessions[m.id];
         return { sessions };
       });
-      const hidden = document.visibilityState !== 'visible' || (state.current !== m.id && state.drawerId !== m.id);
-      if (before && m.s && hidden && !m.s.automation && before.where === 'here') {
-        if (before.status === 'busy' && m.s.status === 'idle') notify(m.id, 'finished');
-        else if (before.status !== 'waiting' && m.s.status === 'waiting') notify(m.id, 'needs an answer');
-      }
       if ((m.id === state.current || m.id === state.drawerId) && m.s?.unread && document.visibilityState === 'visible') markSeen(m.id);
       return;
     }
@@ -445,9 +341,8 @@ function onMessage(m: any) {
     case 'setups': set({ setups: Array.isArray(m.setups) ? m.setups : [] }); return;
     case 'gemini': if (Array.isArray(m.gemini) && m.gemini.length) set({ gemini: m.gemini }); return;
     case 'rate': set({ rate: m.rate }); return;
-    case 'health': set({ health: state.phoneLocked ? null : (m.health ?? null) }); return;
-    case 'policy': set({ workerPolicy: state.phoneLocked ? null : (m.workerPolicy ?? null) }); return;
-    case 'guide': { const next = applyGuideMessage(state, m); if (next) set(next); return; }
+    case 'health': set({ health: m.health ?? null }); return;
+    case 'guide': set(applyGuideMessage(state, m)); return;
     case 'notice':
       toast(`${state.sessions[m.id]?.title ? `${state.sessions[m.id].title}: ` : ''}${m.text}`, { level: m.level === 'error' ? 'error' : 'info' });
       return;
@@ -463,7 +358,6 @@ function onMessage(m: any) {
       const conv = applyEvent(state.conv, m), drawerConv = applyEvent(state.drawerConv, m);
       if (conv !== state.conv || drawerConv !== state.drawerConv) set({ conv, drawerConv });
       if (m.t === 'items') { const c = conv?.id === m.id ? conv : drawerConv?.id === m.id ? drawerConv : null; if (c) reconcile(m.id, c.items); }
-      if (m.t === 'interactions' && m.list.length && document.visibilityState !== 'visible') notify(m.id, 'has a question for you');
       return;
     }
   }
@@ -472,8 +366,6 @@ function onMessage(m: any) {
 // ---------- navigation ----------
 /** Open a session; with `focus`, at that message (also when the session is already open). */
 export function select(id: string | null, focus?: Focus) {
-  if (isShutPage(id) && lockedOut(SHUT_PAGES[id])) return;
-  pageWanted = null;
   if (id === state.current && !focus) return;
   const prev = state.current;
   if (id !== prev) closeDrawer(); // the drawer belongs to the chat it opened in
@@ -484,32 +376,26 @@ export function select(id: string | null, focus?: Focus) {
   if (isSession(id)) subscribe(id, focus);
 }
 
-/** /talk opened New, or that came to nothing (voice.ts talk). */
-
 export function routeFromHash() {
   const h = location.hash;
   const m = h.match(/^#\/s\/([0-9a-f-]{36})$/);
   const link = linkIn(h);
-  let id = m ? m[1] : h === '#/new' || link ? 'new' : h === '#/fleet' ? 'fleet' : null;
-  // The Fleet is not for a locked phone: the open chat stays, or it is New.
-  const shut = isShutPage(id) && state.phoneLocked;
-  pageWanted = shut && state.current === null ? id as ShutPage : null;
-  if (shut) { id = isSession(state.current) ? state.current : 'new'; history.replaceState(null, '', isSession(id) ? `#/s/${id}` : '#/new'); }
+  const id = m ? m[1] : h === '#/new' || link ? 'new' : h === '#/fleet' ? 'fleet' : null;
   if (id !== state.current) {
     closeDrawer();
     set({ current: id, conv: null });
     if (isSession(id)) subscribe(id);
   }
-  if (link && !state.phoneLocked) void openLinked(link);
+  if (link) void openLinked(link);
 }
 
 /**
- * Open a chat from the list, the search or an alert. A worker whose boss's chat is still there opens
+ * Open a chat from the list or the search. A worker whose boss's chat is still there opens
  * that chat with the worker in the drawer beside it; any other chat (an orphaned worker too) opens itself.
  */
 export function openSession(id: string, focus?: Focus) {
   const t = openTarget(id, state.sessions);
-  if (!t.drawer || state.phoneLocked) { select(id, focus); return; } // a locked phone has no drawer: the worker opens as a chat
+  if (!t.drawer) { select(id, focus); return; }
   select(t.select);
   openDrawer(t.drawer, focus);
 }
@@ -518,7 +404,6 @@ export function openSession(id: string, focus?: Focus) {
 let peekSeq = 0;
 /** Show this worker in the drawer beside the open chat (another worker there is replaced). */
 export function openDrawer(id: string, focus?: Focus) {
-  if (lockedOut('open a worker')) return;
   if (state.drawerId === id && !focus) return;
   set({ drawerId: id, drawerConv: null });
   peek(id, focus);
@@ -627,42 +512,6 @@ export function markSeen(id: string) {
   seenTimers.set(id, window.setTimeout(() => { seenTimers.delete(id); request({ t: 'seen', id }); }, 400));
 }
 
-// ---------- the spoken passcode ----------
-export type PasscodePrompt = { id: string; sid: string; reason: string; expiresAt: number };
-/**
- * Says the passcode to the server, which opens the locked phone's page for a while ('lock'). What was said is kept nowhere here.
- * `promptId`: a chat asked for it, and what they had asked goes on there under `resumeUuid` (`resumed`; else `resumeError` may say why not).
- * The id that comes back is another page's when that one said it first. `resumeUnknown`: it may have gone on, nobody can say yet.
- */
-export async function voiceUnlock(phrase: string, promptId?: string, resumeUuid?: string): Promise<{ ok: boolean; error?: string; resumed?: boolean; resumeUnknown?: boolean; sid?: string; resumeUuid?: string; resumeError?: string }> {
-  const r = await request({ t: 'voiceUnlock', phrase, promptId, resumeUuid });
-  return r.ok ? { ok: true, resumed: r.resumed === true, resumeUnknown: r.resumeUnknown === true, sid: r.sid, resumeUuid: r.resumeUuid, resumeError: r.resumeError } : { ok: false, error: r.error };
-}
-/** They do not want what the passcode was asked for. */
-export async function cancelPasscodePrompt(promptId?: string): Promise<void> {
-  if (promptId === undefined || state.passcodePrompt?.id === promptId) set({ passcodePrompt: null });
-  await request({ t: 'passcodeCancel', promptId });
-}
-/** Ends that early. */
-export async function voiceLock(): Promise<boolean> {
-  const r = await request({ t: 'voiceLock' });
-  if (!r.ok) toast(r.error, { level: 'error' });
-  return r.ok as boolean;
-}
-/** Asks the app for Android's own unlock (fingerprint, face or PIN). It answers with 'unlockResult', and with 'lock' as at any unlock. */
-export const requestDeviceUnlock = (): void => { toPhone({ op: 'unlock' }); };
-phoneSaid.add((m) => { if (m?.op === 'unlockResult' && !m.ok) toast('Unlock cancelled.'); });
-
-export type VoicePasscode = { configured: boolean; ttlMin: number };
-export const loadVoicePasscode = (): Promise<VoicePasscode | null> => fetch('/api/voice-passcode').then((r) => (r.ok ? r.json() : null), () => null);
-async function putVoicePasscode(body: object, done: string): Promise<VoicePasscode | null> {
-  const j = await post('/api/voice-passcode', body);
-  if (j) toast(done);
-  return j;
-}
-export const saveVoicePasscode = (phrase: string, ttlMin: number) => putVoicePasscode({ phrase, ttlMin }, 'Voice passcode saved.');
-export const clearVoicePasscode = () => putVoicePasscode({ clear: true }, 'Voice passcode cleared.');
-
 // ---------- session actions ----------
 export function setDraft(id: string, d: Draft | null) {
   set((s) => { const drafts = { ...s.drafts }; if (d && (d.text || d.images.length || d.files.length)) drafts[id] = d; else delete drafts[id]; return { drafts }; });
@@ -673,7 +522,7 @@ export function setDraft(id: string, d: Draft | null) {
   } catch { /* storage unavailable */ }
 }
 try {
-  const texts = JSON.parse(localStorage.getItem('sb.drafts') ?? '{}') as Record<string, string>;
+  const { 'new-locked': _, ...texts } = JSON.parse(localStorage.getItem('sb.drafts') ?? '{}') as Record<string, string>; // an older version's box, which no page shows any more
   state = { ...state, drafts: Object.fromEntries(Object.entries(texts).map(([k, text]) => [k, { text, images: [], files: [] }])) };
 } catch { /* storage unavailable */ }
 
@@ -682,7 +531,6 @@ const sidFor = (box: string) => (box === 'new' ? state.newId : box);
 
 /** Save one file for the box's next message. It shows in the box at once and can be sent once saved. */
 export async function attachFile(box: string, f: File) {
-  if (lockedOut('attach files')) return; // what answers a locked phone cannot open them
   const key = crypto.randomUUID();
   const patch = (fn: (xs: DraftFile[]) => DraftFile[]) => {
     const d = state.drafts[box] ?? { text: '', images: [], files: [] };
@@ -738,38 +586,33 @@ function reconcile(id: string, items: Item[]) {
 export type SendOutcome = 'ok' | 'failed' | 'unknown';
 
 /**
- * `as`: a new chat for this boss whatever the master switch says; only a message that names one passes it, spoken (voice.ts) or
- * typed on New (the server reads a typed name for itself, http.ts 'new').
- * `bg`: send to this chat without opening it (an id no chat has yet starts one), for the half of a spoken message that
- * calls another boss too. A chat started that way takes the New screen's model, level and mode, and none of the rest.
+ * `as`: a new chat for this boss whatever the master switch says; only a message typed on New that opens with a name passes it
+ * (the server reads that name for itself, http.ts 'new'). `to`: send into this existing chat without opening it.
  */
-export async function sendMessage(text: string, images: Draft['images'], files: AttachedFile[] = [], uuid: string = crypto.randomUUID(), as?: Boss, bg?: string): Promise<SendOutcome> {
-  const cur = bg ?? state.current;
+export async function sendMessage(text: string, images: Draft['images'], files: AttachedFile[] = [], uuid: string = crypto.randomUUID(), as?: Boss, to?: string): Promise<SendOutcome> {
+  const cur = to ?? state.current;
   if (!cur) return 'failed';
-  const isNewBg = !!bg && !state.sessions[bg];
   // Sent now, it would start without the background the link is about to attach.
   if (cur === 'new' && state.linking) { toast('Still loading what this link attaches. Send again in a moment.'); return 'failed'; }
-  askNotifications();
   const pend: Pending = {
     uuid, text, images: images.map((i) => i.url), at: Date.now(), state: 'sending',
     payload: images.map(({ media_type, data }) => ({ media_type, data })),
     ...(files.length ? { files } : {}),
   };
   let id = cur;
-  if (cur === 'new' || isNewBg) {
+  if (cur === 'new') {
     // The session id is chosen here, so an uncertain first send can be retried as the same session.
-    if (!bg) { id = state.newId; set({ newId: crypto.randomUUID() }); }
-    const d = bg ? { ...state.newDraft, name: '', groupId: null, contextId: null, setupId: null } : state.newDraft;
-    const locked = state.phoneLocked;
+    id = state.newId; set({ newId: crypto.randomUUID() });
+    const d = state.newDraft;
     const by = as ?? state.boss; // who runs this one: each boss has its own model and level
     const setup = state.setups.find((x) => x.id === d.setupId && x.boss === by); // another boss's setup stays out of it
     // Auto under Gemini goes out as Auto with no level, also where no judge is set up: a level beside it would hold the chat there (http.ts 'new').
     const pick = by === 'gemini' ? { model: d.gmodel, effort: d.gmodel === 'auto' ? '' : d.geffort }
       : by === 'codex' ? { model: d.cmodel, effort: d.cmodel === 'auto' || !codexEfforts(d.cmodel, state.codexModels).includes(d.ceffort) ? '' : d.ceffort } : { model: d.model, effort: d.effort };
-    pend.isNew = { name: d.name.trim() || undefined, groupId: d.groupId || undefined, contextId: (!locked && d.contextId) || undefined, model: pick.model || undefined, effort: pick.effort || undefined, mode: (by === 'codex' && d.mode === 'auto' ? 'manual' : d.mode) || undefined, setupId: (!locked && setup?.id) || undefined, ...(as ? { boss: as } : {}) };
-    if (!bg) set({ newDraft: { ...d, name: '', groupId: null, contextId: null, setupId: null }, linked: null });
+    pend.isNew = { name: d.name.trim() || undefined, groupId: d.groupId || undefined, contextId: d.contextId || undefined, model: pick.model || undefined, effort: pick.effort || undefined, mode: (by === 'codex' && d.mode === 'auto' ? 'manual' : d.mode) || undefined, setupId: setup?.id, ...(as ? { boss: as } : {}) };
+    set({ newDraft: { ...d, name: '', groupId: null, contextId: null, setupId: null }, linked: null });
     setOutbox(id, () => [pend]);
-    if (!bg) select(id);
+    select(id);
   } else {
     setOutbox(id, (xs) => [...xs, pend]);
   }
@@ -822,7 +665,6 @@ async function action(t: string, id: string, okText?: string) {
 export const interrupt = (id: string) => action('interrupt', id);
 export const stopProcess = (id: string) => action('stop', id, 'Stopped. Sending a message starts it again.');
 export async function takeOver(id: string, force = false): Promise<boolean> {
-  if (lockedOut()) return false;
   const r = await request({ t: 'takeover', id, force });
   if (r.ok) { toast('Taken over. It runs here now.'); return true; }
   // Something would be lost (background tasks): ask, then repeat with force.
@@ -831,14 +673,12 @@ export async function takeOver(id: string, force = false): Promise<boolean> {
   return false;
 }
 export async function takeOverAll() {
-  if (lockedOut()) return;
   const r = await request({ t: 'takeoverAll' });
   if (!r.ok) { toast(r.error, { level: 'error' }); return; }
   const skipped = (r.skipped as { title: string; why: string }[]).map((x) => `${x.title} (${x.why})`);
   toast(`Took over ${r.taken.length}.${skipped.length ? ` Left in the terminal: ${skipped.join('; ')}.` : ''}`);
 }
 export async function answer(id: string, requestId: string, response: { behavior: 'allow'; updatedInput: unknown } | { behavior: 'deny'; message: string }) {
-  if (lockedOut('answer')) return false;
   const r = await request({ t: 'respond', id, requestId, response });
   if (!r.ok) toast(r.error, { level: 'error' });
   return r.ok as boolean;
@@ -846,72 +686,61 @@ export async function answer(id: string, requestId: string, response: { behavior
 // The System health panel's buttons.
 const RETRIED: Record<string, string> = { queued: 'Retrying now', running: 'Already retrying', missing: 'No longer waiting', stopped: 'The hub is restarting. Try again in a moment.' };
 export async function retryHealthEffect(kind: DeliveryIssue['kind'], key: string) {
-  if (lockedOut('manage system health')) return;
   const r = await request({ t: 'healthRetry', kind, key });
   if (r.ok) toast(RETRIED[r.status] ?? 'Retrying now'); else toast(r.error, { level: 'error' });
 }
 const CANCELLED: Record<string, string> = { cancelled: 'Retry cancelled', stopping: 'Retry already started; stop requested', missing: 'No longer waiting' };
 /** Calls off a worker's automatic retry, or asks for a stop when it has just gone out. */
 export async function cancelWorkerRetry(workerId: string) {
-  if (lockedOut('manage system health')) return;
   const r = await request({ t: 'healthCancelRetry', key: workerId });
   if (r.ok) toast(CANCELLED[r.status] ?? 'Retry cancelled'); else toast(r.error, { level: 'error' });
 }
 export async function dismissHealthCrash(id: string) {
-  if (lockedOut('manage system health')) return;
   const r = await request({ t: 'healthDismiss', id });
   if (!r.ok) toast(r.error, { level: 'error' });
 }
 /** Whose rule sheet: Claude has none, it reads CLAUDE.md itself. */
 export type SheetBoss = 'gemini' | 'codex';
 export async function refreshHealthRules(boss: SheetBoss = 'gemini') {
-  if (lockedOut('manage system health')) return;
   const r = await request({ t: 'healthRefreshRules', ...(boss === 'codex' ? { boss } : {}) });
   if (r.ok) toast(`${DEFAULT_NAMES[boss]} rules refreshed. New ${nameOf(boss)} chats start with them.`); else toast(r.error, { level: 'error' });
 }
-/** Both texts of the rule sheet. Null when the phone is locked, or locked before they came. Throws what went wrong otherwise. */
-export const loadRulesPreview = (boss: SheetBoss = 'gemini'): Promise<RulesPreview | null> => rulesGuard.run((signal) => fetch(`/api/rules/preview${boss === 'codex' ? '?boss=codex' : ''}`, { signal }).then(async (r) => {
+/** Both texts of the rule sheet. Throws what went wrong. */
+export const loadRulesPreview = (boss: SheetBoss = 'gemini'): Promise<RulesPreview> => fetch(`/api/rules/preview${boss === 'codex' ? '?boss=codex' : ''}`).then(async (r) => {
   const j = await r.json().catch(() => null);
   if (!r.ok || !j) throw new Error(j?.error ?? 'The rules could not be loaded.');
   return j as RulesPreview;
-}, () => { throw new Error('The rules could not be loaded.'); }));
+}, () => { throw new Error('The rules could not be loaded.'); });
 // Model, effort, permission mode: saved for the session and applied at once if it is running here.
 export async function retryClaude(id: string) {
-  if (lockedOut()) return;
   const r = await request({ t: 'retryClaude', id });
   if (r.ok) toast('The next message will try Claude, with this conversation’s context.'); else toast(r.error, { level: 'error' });
 }
 // A pick by hand turns auto-pick off for that session.
 const pinned = (id: string) => (state.sessions[id]?.autoRoute ? '. Auto-pick is off for this chat.' : '');
 export async function setModel(id: string, model: string) {
-  if (lockedOut()) return;
   const off = pinned(id);
   const r = await request({ t: 'model', id, model: model || 'default' });
   if (r.ok) toast(`Model: ${model || 'default'}${off}`); else toast(r.error, { level: 'error' });
 }
 export async function setEffort(id: string, effort: string) {
-  if (lockedOut()) return;
   const off = pinned(id);
   const r = await request({ t: 'effort', id, effort: effort || 'default' });
   if (r.ok) toast(`Effort: ${effort || 'default'}${off}`); else toast(r.error, { level: 'error' });
 }
 export async function setAutoRoute(id: string, on: boolean) {
-  if (lockedOut()) return;
   const r = await request({ t: 'autoroute', id, on });
   if (r.ok) toast(on ? 'Auto-pick on: each message gets the model and effort it needs.' : 'Auto-pick off: this chat keeps its model and effort.'); else toast(r.error, { level: 'error' });
 }
 export async function setMode(id: string, mode: string) {
-  if (lockedOut()) return;
   const r = await request({ t: 'mode', id, mode });
   if (r.ok) toast(mode === 'plan' ? 'Plan mode: Claude plans first and asks you to approve.' : `Permissions: ${modeLabel(mode)}`); else toast(r.error, { level: 'error' });
 }
 export async function setAutoCompact(id: string, on: boolean) {
-  if (lockedOut()) return;
   const r = await request({ t: 'autocompact', id, on });
   if (r.ok) toast(on ? 'Auto-compact on for this session.' : 'Auto-compact off for this session.'); else toast(r.error, { level: 'error' });
 }
 export async function stopTask(id: string, taskId: string) {
-  if (lockedOut()) return;
   const r = await request({ t: 'stopTask', id, taskId });
   if (!r.ok) toast(r.error, { level: 'error' });
 }
@@ -921,7 +750,6 @@ export async function stopTask(id: string, taskId: string) {
  * where it parts from its parent.
  */
 export async function branch(id: string, at?: string) {
-  if (lockedOut('branch a chat')) return;
   const newId = crypto.randomUUID();
   const r = await request({ t: 'branch', id, newId, at });
   if (!r.ok) { toast(r.error, { level: 'error' }); return; }
@@ -933,91 +761,7 @@ export function openWindow(id: string) {
   window.open(`${location.origin}/#/s/${id}`, `sb-${id}`, 'popup=yes,width=980,height=1100');
 }
 
-// Desktop/phone notification when a session wants the owner and they are looking elsewhere.
-// With alerts switched on for this device the daemon's push says it instead (once, also with
-// the app closed), so the page stays quiet.
-function notify(id: string, what: string) {
-  try {
-    if (state.alerts === 'on' || !('Notification' in window) || Notification.permission !== 'granted') return;
-    const title = state.sessions[id]?.title ?? 'A session';
-    const n = new Notification(`${title} ${what}`, { tag: `sb-${id}`, icon: '/icon-192.png' });
-    n.onclick = () => { window.focus(); openSession(id); n.close(); };
-  } catch { /* not supported */ }
-}
-export function askNotifications() {
-  try { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission(); } catch { /* not supported */ }
-}
-export const openInTerminal = async (id: string) => !lockedOut('open a terminal') && action('terminal', id, 'Opened in a new terminal tab.');
-
-// ---------- alerts with the app closed (Web Push), per device ----------
-// The choice lives on the device: only "on" re-registers after a new sign-in, so a failed
-// browser unsubscribe can never switch alerts back on.
-const ALERTS_FLAG = 'sb.alerts';
-const pushReg = () => ('serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window ? navigator.serviceWorker.ready : null);
-
-// One at a time, in the order asked: a sync still under way can never undo a later "off".
-let alertsTurn: Promise<unknown> = Promise.resolve();
-const inTurn = <T>(fn: () => Promise<T>): Promise<T> => {
-  const p = alertsTurn.then(fn, fn);
-  alertsTurn = p.catch(() => {});
-  return p;
-};
-
-/** On load and after every reconnect: where this device stands, and its subscription re-sent so it follows the current sign-in. */
-const syncAlerts = () => inTurn(async () => {
-  const reg = await pushReg();
-  if (!reg || !state.pushKey) { set({ alerts: null }); return; }
-  const sub = localStorage.getItem(ALERTS_FLAG) === 'on' && Notification.permission === 'granted' ? await reg.pushManager.getSubscription() : null;
-  const ok = !!sub && !!(await quietPost('/api/push/subscribe', sub.toJSON()).catch(() => null));
-  set({ alerts: ok ? 'on' : 'off' });
-});
-
-export const setAlerts = (on: boolean) => inTurn(async () => {
-  if (lockedOut()) return;
-  const reg = await pushReg();
-  if (!reg) return;
-  if (!on) {
-    const sub = await reg.pushManager.getSubscription();
-    // Either side forgetting is enough: the daemon stops sending, or the browser's push
-    // service refuses the next alert and the daemon drops the device then.
-    const daemon = !sub || !!(await quietPost('/api/push/unsubscribe', { endpoint: sub.endpoint }).catch(() => null));
-    const browser = !sub || (await sub.unsubscribe().catch(() => false));
-    if (!daemon && !browser) { toast('Could not switch alerts off just now (no connection?). They are still on; try again.', { level: 'error' }); return; }
-    localStorage.removeItem(ALERTS_FLAG);
-    set({ alerts: 'off' });
-    toast('Alerts are off for this device.');
-    return;
-  }
-  if ((await Notification.requestPermission()) !== 'granted') { toast('Notifications are blocked for this site in the browser, so alerts cannot be switched on.', { level: 'error' }); return; }
-  let sub: PushSubscription;
-  try {
-    sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: state.pushKey });
-  } catch (e: any) {
-    toast(`This browser could not register for alerts (${e.message}). In Brave, switch on "Use Google services for push messaging" in its privacy settings.`, { level: 'error' });
-    return;
-  }
-  if (!(await post('/api/push/subscribe', sub.toJSON()))) return;
-  localStorage.setItem(ALERTS_FLAG, 'on');
-  set({ alerts: 'on' });
-  toast('Alerts are on for this device: when a session finishes or needs an answer.');
-});
-
-export async function testAlert() {
-  const sub = await (await pushReg())?.pushManager.getSubscription();
-  const j = sub && (await post('/api/push/test', { endpoint: sub.endpoint }));
-  if (!j) return;
-  if (j.status === 201) toast('Test alert sent. It should show within a few seconds.');
-  else toast(j.status ? `The push service refused the test alert (${j.status}). Switch alerts off and on again.` : 'The push service could not be reached.', { level: 'error' });
-}
-
-if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.addEventListener('message', (ev) => {
-    // An alert was tapped while a window was open: show that session.
-    if (typeof ev.data?.open === 'string') openSession(ev.data.open);
-    // Before showing an alert the worker asks: is that session on screen, in front of the owner?
-    if (typeof ev.data?.watching === 'string') ev.ports[0]?.postMessage((state.current === ev.data.watching || state.drawerId === ev.data.watching) && document.visibilityState === 'visible' && document.hasFocus());
-  });
-}
+export const openInTerminal = (id: string) => action('terminal', id, 'Opened in a new terminal tab.');
 
 // ---------- edits (REST, undoable) ----------
 async function quietPost(path: string, body: object, signal?: AbortSignal) {
@@ -1053,7 +797,6 @@ export function applySetup(id: string | null) {
     : { setupId: s.id, mode, model: s.model ?? '', effort: s.effort ?? '' });
 }
 export async function saveSetup(setup: Partial<Setup>, signal?: AbortSignal) {
-  if (lockedOut()) return false;
   try {
     const j = await quietPost('/api/setups', { setup }, signal);
     if (signal?.aborted) return false;
@@ -1069,13 +812,10 @@ export async function deleteSetup(id: string) {
   if (await post('/api/setups/delete', { id })) toast('Setup deleted.');
 }
 export async function clearHeartbeat(id: string) {
-  if (lockedOut()) return;
   const r = await request({ t: 'heartbeat', id });
   if (r.ok) toast('Heartbeat ended.'); else toast(r.error, { level: 'error' });
 }
-/** Every edit goes through here, so this one check holds for all of them. */
 export async function post(path: string, body: object) {
-  if (lockedOut()) return null;
   try {
     return await quietPost(path, body);
   } catch (e: any) {
@@ -1175,25 +915,3 @@ export async function loadFleet(fresh = false) {
 const fleetDue = () => { if (state.fleet !== null && state.connected && document.visibilityState === 'visible' && Date.now() - fleetAsked >= FLEET_EVERY) void loadFleet(); };
 setInterval(fleetDue, 60_000);
 document.addEventListener('visibilitychange', fleetDue);
-
-// ---------- devices (phone access over the public hostname) ----------
-export async function loadDevices(): Promise<{ publicOrigin: string; devices: Device[]; via: string } | null> {
-  try {
-    const r = await fetch('/api/devices');
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    return await r.json();
-  } catch (e: any) { toast(e.message, { level: 'error' }); return null; }
-}
-export const pairDevice = () => post('/api/devices/pair', {}) as Promise<{ url: string; expiresAt: number; qr: string } | null>;
-export async function removeDevice(id: string) {
-  const j = await post(`/api/devices/${encodeURIComponent(id)}/remove`, {});
-  if (j) toast('Device removed. Its sessions are signed out.');
-  return !!j;
-}
-export async function signOutHere() {
-  // The daemon drops this sign-in's alerts with the sign-out; the browser's side goes too.
-  localStorage.removeItem(ALERTS_FLAG);
-  try { (await (await pushReg())?.pushManager.getSubscription())?.unsubscribe(); } catch { /* going anyway */ }
-  try { await fetch('/auth/api/logout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); } catch { /* going anyway */ }
-  location.href = '/auth/';
-}

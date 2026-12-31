@@ -1,6 +1,6 @@
-// The page's own code (web/src/store.ts and voice.ts) in a stand-in for the phone app's web view: how it gets its line back
-// after a sleep, and what they hear and sees from holding the power button to the message going out.
-import { test, after, beforeEach } from 'node:test';
+// The page's own code (web/src) in a stand-in for a browser: how it gets its line back after a sleep, what goes out with a
+// message, and what is on the screen.
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { registerHooks } from 'node:module';
@@ -24,9 +24,9 @@ registerHooks({
   },
 });
 
-// ---------- the web view ----------
+// ---------- the browser ----------
 const g = globalThis as any;
-// The page's long waits (its own rounds, a toast, half an hour for an answer) do not keep the test alive.
+// The page's long waits (its own rounds, a toast) do not keep the test alive.
 const realInterval = setInterval, realTimeout = setTimeout;
 g.setInterval = (...a: Parameters<typeof setInterval>) => realInterval(...a).unref();
 g.setTimeout = (f: () => void, ms?: number) => { const t = realTimeout(f, ms); return (ms ?? 0) > 5000 ? t.unref() : t; };
@@ -34,7 +34,8 @@ class Target { on = new Map<string, Set<(e: any) => void>>(); addEventListener(t
 const win = new Target(), doc = Object.assign(new Target(), { visibilityState: 'visible', hidden: false, hasFocus: () => true });
 const loc = { protocol: 'https:', host: 'chat.test', origin: 'https://chat.test', pathname: '/', hash: '#/', href: '' };
 const move = (_: unknown, __: string, to: string) => { loc.hash = to.slice(to.indexOf('#')); };
-const store = new Map<string, string>([['sb.ui', JSON.stringify({ autoSeen: true, launch: { gmodel: 'gemini-4-carbon', geffort: 'low' } })]]);
+const store = new Map<string, string>([['sb.ui', JSON.stringify({ autoSeen: true, launch: { gmodel: 'gemini-4-carbon', geffort: 'low' } })],
+  ['sb.drafts', JSON.stringify({ new: 'typed before', 'new-locked': 'from an older version' })]]);
 class Line { // a WebSocket whose other end is the test
   static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3; static all: Line[] = [];
   readyState = 0; sent: any[] = []; onopen?: () => void; onclose?: (e: any) => void; onmessage?: (e: any) => void; url: string;
@@ -46,49 +47,25 @@ class Line { // a WebSocket whose other end is the test
   shut(code = 1006) { this.readyState = 3; this.onclose?.({ code }); }
   asked(t: string) { return this.sent.filter((m) => m.t === t); }
 }
-let notes: number[] = [], sound: 'ok' | 'none' | 'refused' = 'ok';
-/** How long a new sound context takes to wake up: null, it is up already; Infinity, it never is. And how many were closed. */
-let wake: number | null = null, shut = 0;
-/** What happened, in order: each note, the mic let go of, the music held or let back, a recording sent to be written down. */
-let events: string[] = [];
-class Ctx {
-  state = sound === 'ok' && wake === null ? 'running' : 'suspended'; currentTime = 0; destination = {};
-  constructor() { if (sound === 'none') throw new Error('no audio'); }
-  resume() { return sound === 'refused' ? Promise.reject(new Error('needs a tap')) : new Promise<void>((f) => { if (wake !== Infinity) setTimeout(() => { this.state = 'running'; f(); }, wake ?? 0); }); }
-  close() { shut++; return Promise.resolve(); }
-  createMediaStreamSource() { return { connect() {} }; }
-  createAnalyser() { return { fftSize: 0, getFloatTimeDomainData(b: Float32Array) { b.fill(0); } }; }
-  createGain() { return { gain: { setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect: (x: unknown) => x }; }
-  createOscillator() { const f = { value: 0 }; return { frequency: f, connect: (x: unknown) => x, start: () => { assert.equal(this.state, 'running', 'no note before the sound is up'); notes.push(f.value); events.push(`note ${f.value}`); }, stop() {} }; }
-}
-let mics = 0;
-class Recorder { static isTypeSupported = () => true; state = 'inactive'; mimeType = 'audio/webm'; ondataavailable?: (e: any) => void; onstop?: () => void;
-  start() { this.state = 'recording'; mics++; }
-  stop() { this.state = 'inactive'; setTimeout(() => { this.ondataavailable?.({ data: new Blob(['x']) }); this.onstop?.(); }); } } // as a browser does: the last piece, then stop
-const bridge = Object.assign(new Target(), { postMessage: (s: string) => { const m = JSON.parse(s); if (m.op === 'quiet') events.push(`quiet ${m.on}`); }, onmessage: null as any });
-const app = (m: object) => bridge.onmessage({ data: JSON.stringify(m) });
-let said = 'What time is it?', master = 'gemini', router = true, slow = 0;
 Object.assign(g, {
-  window: g, document: doc, location: loc, history: { replaceState: move, pushState: move }, WebSocket: Line, AudioContext: Ctx, MediaRecorder: Recorder, SwitchboardPhone: bridge,
+  window: g, document: doc, location: loc, history: { replaceState: move, pushState: move }, WebSocket: Line,
   localStorage: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); }, removeItem: (k: string) => { store.delete(k); } },
   addEventListener: win.addEventListener.bind(win), removeEventListener() {},
-  Audio: class { play() { return Promise.resolve(); } pause() {} load() {} removeAttribute() {} },
   fetch: async (url: string, o: any) => {
-    if (url === '/api/voice/transcribe') { events.push('transcribe'); if (slow) await new Promise((r) => setTimeout(r, slow)); }
-    const body = url === '/api/voice' ? { available: true, voices: [{ id: 'v', name: 'Claude', note: '' }], voice: 'v' } : url === '/api/voice/transcribe' ? { text: said } : url === '/api/boss' ? JSON.parse(o.body) : null;
+    const body = url === '/api/boss' ? JSON.parse(o.body) : null;
     return { ok: !!body, status: body ? 200 : 404, json: async () => body };
   },
 });
-Object.defineProperty(g, 'navigator', { configurable: true, value: { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop() { events.push('mic off'); } }] }) } } });
+Object.defineProperty(g, 'navigator', { configurable: true, value: {} });
 
 const load = (file: string): Promise<any> => import(new URL(`../web/src/${file}`, import.meta.url).href);
-const S = await load('store.ts'), V = await load('voice.ts');
+const S = await load('store.ts');
 after(() => { for (const k of ['document', 'window']) delete g[k]; });
 
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 const until = async (ok: () => unknown, what: string) => { for (const end = Date.now() + 5000; !ok();) { if (Date.now() > end) throw new Error(`Timed out waiting for ${what}`); await tick(5); } };
 const line = () => Line.all.at(-1)!;
-const hello = () => ({ t: 'hello', sessions: [], groups: [], rate: null, router, boss: master });
+const hello = () => ({ t: 'hello', sessions: [], groups: [], rate: null, router: true, boss: 'gemini' });
 const show = (on: boolean) => { doc.hidden = !on; doc.visibilityState = on ? 'visible' : 'hidden'; doc.fire('visibilitychange'); };
 
 test('a choice of Gemini\'s model from before Auto gives way to it once', () => {
@@ -96,6 +73,12 @@ test('a choice of Gemini\'s model from before Auto gives way to it once', () => 
   S.setNewDraft({ gmodel: 'gemini-4-carbon' });
   assert.deepEqual([JSON.parse(store.get('sb.ui')!).launch.gmodel, JSON.parse(store.get('sb.ui')!).geminiAutoSeen], ['gemini-4-carbon', true], 'one made since is kept');
   S.setNewDraft({ gmodel: 'auto' });
+});
+
+test('unsent words come back after a reload; a box no page shows any more does not hold a reload back', () => {
+  assert.deepEqual(Object.keys(S.get().drafts), ['new']);
+  assert.equal(S.get().drafts.new.text, 'typed before');
+  S.setDraft('new', null);
 });
 
 // ---------- the line ----------
@@ -137,7 +120,7 @@ test('back after a sleep: a line that answers stays, one that does not is replac
   t.mock.timers.tick(500); assert.equal(Line.all.length, n + 1);
   const b = line(); b.open(); b.hear(hello()); assert.equal(S.get().connected, true);
   a.hear({ t: 'boss', boss: 'claude' }); assert.equal(S.get().boss, 'gemini', 'late words of the old line');
-  for (const code of [1006, 4401]) {
+  for (const code of [1006, 1001]) {
     a.shut(code); t.mock.timers.tick(60_000);
     assert.deepEqual([S.get().connected, Line.all.length, loc.href], [true, n + 1, ''], `its late goodbye (${code})`);
   }
@@ -153,341 +136,79 @@ test('back after a sleep: a line that answers stays, one that does not is replac
   await Promise.resolve();
 });
 
-test('a line closed because the sign-in ended goes to the sign-in page and opens no other', (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const n = Line.all.length;
-  line().shut(4401);
-  assert.equal(loc.href, '/auth/'); t.mock.timers.tick(60_000); assert.equal(Line.all.length, n);
-  win.fire('online'); line().open(); line().hear(hello()); // the tests go on
-});
-
-// ---------- the voice ----------
-const READY = [784, 784], HOT = [660, 880], CLOSED = [660, 440], SENT = [880, 1320], FAILED = [220];
-beforeEach(() => { notes = []; events = []; mics = 0; sound = 'ok'; wake = null; slow = 0; });
-/** /talk as App.tsx opens it, on a page that starts locked as the phone app's does. */
-const openTalk = (ptt: boolean) => { S.select(null); loc.hash = '#/'; const done = V.talk(ptt); S.routeFromHash(); return done; };
+// ---------- what goes out ----------
 const answer = async (m: any, ok = true) => { line().hear({ t: 'res', rid: m.rid, ok, ...(ok ? {} : { error: 'no' }) }); await tick(); };
-/** Holds the power button until the mic is hot, then lets go. */
-const hold = async (ms = 650) => { app({ op: 'ptt', down: true }); await tick(ms); app({ op: 'ptt', down: false }); };
-/** The same, with the closing sound's context taking `ms` to wake up (the mic's own was quick). Back once the words are on their way. */
-const holdThenWake = async (ms: number | null) => {
-  await openTalk(true); await tick(1000); app({ op: 'ptt', down: true }); await tick(650);
-  events = []; wake = ms; app({ op: 'ptt', down: false });
-  await until(() => events.includes('transcribe'), 'the trip to text'); wake = null;
-};
-const LET_GO = ['mic off', 'quiet false'];
-
-test('holding the power button on a locked phone: New for both, a soft sound, and the mic shut', async () => {
-  assert.equal(S.get().phoneLocked, true);
-  await openTalk(true);
-  assert.deepEqual([S.get().current, notes, mics], ['new', READY, 0]);
-});
-
-test('the same on an unlocked phone, which is sent back to its list first', async () => {
-  const done = openTalk(true);
-  app({ op: 'lock', locked: false }); line().hear({ t: 'sessions', sessions: [] });
-  await done;
-  assert.deepEqual([S.get().phoneLocked, S.get().current, notes, mics], [false, 'new', READY, 0]);
-});
-
-test('no sound to be had is no error', async () => {
-  for (const how of ['none', 'refused'] as const) { sound = how; await openTalk(true); await tick(); assert.equal(S.get().current, 'new'); }
-});
-
-test('hold, talk, let go: hot, closed before it is written down, sent. No name is for the boss of the switch, Gemini', async () => {
-  await openTalk(true); notes = [];
-  said = 'What time is it?';
-  await hold();
-  await until(() => line().asked('new').length, 'the message');
-  const m = line().asked('new').at(-1);
-  assert.deepEqual([m.boss, m.model, m.effort], [undefined, 'auto', undefined]);
-  assert.equal(S.get().current, m.id, 'the screen is that chat\'s now');
-  await answer(m);
-  assert.deepEqual(notes, [...HOT, ...CLOSED, ...SENT]);
-});
-
-test('the closing sound plays with the mic and the quiet still held; the words are on their way meanwhile', async () => {
-  // 260 ms to wake up is longer than the sound itself, and still in time: the whole sound follows from there.
-  for (const ms of [null, 100, 260]) {
-    slow = 700;
-    await holdThenWake(ms);
-    const t0 = performance.now();
-    assert.ok(!events.includes('mic off'));
-    await until(() => events.includes('quiet false'), 'the music let back');
-    const took = performance.now() - t0, least = 230 + (ms ?? 0);
-    assert.ok(took >= least && took < least + 150, `${took} ms, woken after ${ms}`);
-    assert.deepEqual(events.filter((e) => e !== 'transcribe'), ['note 660', 'note 440', ...LET_GO], `woken after ${ms}`);
-    const before = line().asked('new').length;
-    await until(() => line().asked('new').length > before, 'the message');
-    await answer(line().asked('new').at(-1));
-  }
-});
-
-test('a sound that wakes up too late, or never, holds the mic and the music no longer than its limit and is not played', async () => {
-  for (const ms of [450, Infinity]) {
-    slow = 900;
-    await holdThenWake(ms);
-    const t0 = performance.now(), closed = shut;
-    await until(() => events.includes('quiet false'), 'the music let back');
-    const took = performance.now() - t0;
-    assert.ok(took >= 280 && took < 430, `${took} ms`);
-    assert.equal(shut, closed + 2, 'its context is closed with the mic\'s');
-    await tick(300); // past the late waking
-    assert.deepEqual(events, ['transcribe', ...LET_GO], `woken after ${ms}`);
-    const before = line().asked('new').length;
-    await until(() => line().asked('new').length > before, 'the message');
-    await answer(line().asked('new').at(-1));
-  }
-});
-
-test('a closing sound still waking up when they mutes or records again is never played', async () => {
-  slow = 400;
-  await holdThenWake(150);
-  let closed = shut;
-  V.mute(); await tick();
-  assert.deepEqual(events, ['transcribe', ...LET_GO]); assert.equal(shut, closed + 2, 'its context is closed at once');
-  await tick(450); assert.deepEqual(events.filter((e) => e.startsWith('note')), []);
-  V.setKeep(false);
-
-  await holdThenWake(150); closed = shut;
-  app({ op: 'newchat' });
-  await until(() => events.filter((e) => e.startsWith('note')).length === 2, 'the new mic\'s own sound');
-  await tick(200);
-  assert.deepEqual(events, ['transcribe', 'mic off', 'note 660', 'note 880'], 'only that one; the new mic stays open and the music quiet');
-  assert.equal(shut, closed + 2);
-  V.cancelRecording(); await tick(300); V.setKeep(false);
-});
-
-test('a new recording, or Mute, does not wait for the closing sound to end', async () => {
-  slow = 400;
-  await openTalk(true); await hold();
-  await until(() => events.includes('transcribe'), 'the trip to text'); events = [];
-  app({ op: 'newchat' }); // three taps: those words are thrown away and a new chat listens
-  await until(() => mics === 2, 'the new recording');
-  assert.deepEqual(events, ['mic off'], 'the old mic first, and the music never came back between');
-  await tick(400);
-  assert.equal(events.filter((e) => e === 'mic off').length, 1, 'the new mic is not shut by the old one\'s timer');
-  V.cancelRecording(); await until(() => events.at(-1) === 'quiet false', 'the end');
-
-  await openTalk(true); await tick(1000); await hold();
-  await until(() => events.at(-1) === 'note 440' || events.at(-1) === 'transcribe', 'the closing sound'); events = [];
-  V.mute(); assert.deepEqual(events, ['mic off', 'quiet false']);
-  await tick(slow + 50); V.setKeep(false);
-});
 
 test('Auto goes out as Auto with no judge set up either; a model picked by hand goes with its level', async () => {
-  router = false; line().hear(hello());
+  line().hear({ ...hello(), router: false });
   const send = async (gmodel: string) => {
-    await openTalk(true); S.setNewDraft({ gmodel, geffort: 'high' }); said = 'Turn the lights off';
-    const before = line().asked('new').length;
-    await hold(); await until(() => line().asked('new').length > before, 'the message');
-    const m = line().asked('new').at(-1); await answer(m);
-    return [m.model, m.effort];
+    S.select('new'); S.setNewDraft({ gmodel, geffort: 'high' });
+    const sent = S.sendMessage('Look this up', []), m = line().asked('new').at(-1);
+    await answer(m); assert.equal(await sent, 'ok');
+    assert.equal(S.get().current, m.id, 'the screen is that chat\'s now');
+    return [m.boss, m.model, m.effort];
   };
   assert.equal(S.get().router, false);
-  assert.deepEqual(await send('auto'), ['auto', undefined]);
-  assert.deepEqual(await send('gemini-4-carbon'), ['gemini-4-carbon', 'high']);
-  S.setNewDraft({ gmodel: 'auto' }); router = true; line().hear(hello());
+  assert.deepEqual(await send('auto'), [undefined, 'auto', undefined]);
+  assert.deepEqual(await send('gemini-4-carbon'), [undefined, 'gemini-4-carbon', 'high']);
+  S.setNewDraft({ gmodel: 'auto' }); line().hear(hello());
 });
 
-test('"Claude, ..." from the same screen is a Claude chat', async () => {
-  await openTalk(true); notes = [];
-  const before = line().asked('new').length;
-  said = 'Claude, what time is it?';
-  await hold();
-  await until(() => line().asked('new').length > before, 'the message');
+test('a new chat takes its background, setup and mode along, once; a message into a chat takes none', async () => {
+  line().hear({ ...hello(), setups: [{ id: 'x', name: 'Mine', boss: 'gemini', model: null, effort: null, mode: null, prompt: 'p', notes: '' }] });
+  S.select('new'); S.setNewDraft({ name: ' Launch ', contextId: 'client:1', setupId: 'x', mode: 'manual' });
+  void S.sendMessage('Plan it', []);
   const m = line().asked('new').at(-1);
-  assert.equal(m.boss, 'claude');
-  await answer(m, false);
-  assert.deepEqual(notes, [...HOT, ...CLOSED, ...FAILED], 'and one that did not go says so');
-});
-
-test('a hold that is too short, or called off, is dropped without the closing sound', async () => {
-  await openTalk(true); notes = [];
-  const before = line().asked('new').length;
-  await hold(480);
-  await tick(50);
-  assert.ok(!notes.includes(440)); assert.equal(line().asked('new').length, before);
-});
-
-test('an earbud: one tap starts, two close and send', async () => {
-  await openTalk(true); notes = [];
-  await tick(1000); // a tap right behind a closing mic is the music's own
-  const before = line().asked('new').length;
-  said = 'Lights off';
-  app({ op: 'tap' }); await until(() => notes.length === 2, 'the hot sound');
-  app({ op: 'cut' }); await until(() => line().asked('new').length > before, 'the message');
-  assert.deepEqual(notes, [...HOT, ...CLOSED]);
-  await answer(line().asked('new').at(-1));
-});
-
-test('/talk by earbud opens the same screen with the mic open, and the switch leaves it there', async () => {
-  await openTalk(false);
-  assert.equal(mics, 1);
-  V.cancelRecording(); await tick(5);
-  S.select(null); await openTalk(true); assert.equal(S.get().current, 'new');
-  master = 'claude'; await S.setBoss('claude');
-  assert.deepEqual([S.get().current, S.get().boss], ['new', 'claude']);
-});
-
-test('the phone locks and unlocks: they stay in their chat, goes to any other, and talks there', async () => {
-  const [work, other] = [crypto.randomUUID(), crypto.randomUUID()], row = (id: string) => ({ id, title: id, provider: 'claude', baseMode: 'bypassPermissions', where: 'closed', status: 'closed' });
-  line().hear({ t: 'sessions', sessions: [row(work), row(other)] });
-  S.select(work);
-  app({ op: 'lock', locked: true });
-  assert.deepEqual([S.get().phoneLocked, S.get().current, loc.hash], [true, work, `#/s/${work}`]);
-  S.select(other); assert.equal(S.get().current, other);
-  assert.equal(line().asked('sub').at(-1).id, other);
-  loc.hash = `#/s/${work}`; S.routeFromHash(); assert.equal(S.get().current, work, 'also by address');
-  const sent = S.sendMessage('Lights on', []);
-  const m = line().asked('send').at(-1);
-  assert.deepEqual([m.id, m.text, m.mode], [work, 'Lights on', undefined]);
-  await answer(m); assert.equal(await sent, 'ok');
-  // The list comes with the locked phone's first word too, and a late one is taken.
-  line().hear({ ...hello(), sessions: [row(work)] }); assert.deepEqual(Object.keys(S.get().sessions), [work]);
-  line().hear({ t: 'sessions', sessions: [row(work), row(other)] }); assert.equal(Object.keys(S.get().sessions).length, 2);
-  // What stays shut.
-  const asked = () => line().sent.length, n = asked();
-  S.openDrawer(other); await S.setMode(work, 'manual'); await S.answer(work, 'q', { behavior: 'deny', message: 'no' }); await S.cancelWorkerRetry(other);
-  assert.deepEqual([asked(), S.get().drawerId], [n, null]);
-  app({ op: 'lock', locked: false }); assert.equal(S.get().current, work);
-});
-
-test('a new chat from a locked phone takes neither background nor setup along, and asks for no mode of its own', async () => {
-  app({ op: 'lock', locked: true });
-  S.select('new'); S.setNewDraft({ contextId: 'client:1', setupId: 'x', mode: 'manual' });
-  void S.sendMessage('Lights on', []);
-  const m = line().asked('new').at(-1);
-  assert.deepEqual([m.contextId, m.setupId, m.mode], [undefined, undefined, 'manual'], 'the server decides how it runs');
+  assert.deepEqual([m.name, m.contextId, m.setupId, m.mode], ['Launch', 'client:1', 'x', 'manual']);
   await answer(m);
+  assert.deepEqual([S.get().newDraft.name, S.get().newDraft.contextId, S.get().newDraft.setupId], ['', null, null]);
+  void S.sendMessage('Go on', []);
+  const next = line().asked('send').at(-1);
+  assert.deepEqual([next.id, next.text, next.contextId, next.setupId, next.mode], [m.id, 'Go on', undefined, undefined, undefined]);
+  await answer(next);
   S.setNewDraft({ mode: 'bypassPermissions' });
 });
 
-test('a link followed while the page still takes the phone for locked attaches its background once it is unlocked', async () => {
+test('a message to the worker in the drawer goes to it, and the open chat stays open', async () => {
+  const [boss, worker] = [crypto.randomUUID(), crypto.randomUUID()];
+  line().hear({ ...hello(), sessions: [{ id: boss, title: 'Boss' }, { id: worker, title: 'Worker', workerOf: boss }] });
+  S.openSession(worker);
+  assert.deepEqual([S.get().current, S.get().drawerId, line().asked('peek').at(-1).id], [boss, worker, worker], 'beside its boss\'s chat');
+  const sent = S.sendMessageTo(worker, 'And the tests'), m = line().asked('send').at(-1);
+  await answer(m);
+  assert.deepEqual([await sent, m.id, S.get().current], ['ok', worker, boss]);
+  assert.equal(await S.sendMessageTo(crypto.randomUUID(), 'x'), 'failed', 'one that is not in the list');
+  S.closeDrawer(); assert.equal(line().asked('unpeek').at(-1).id, worker);
+});
+
+test('a link attaches its background to New, once', async () => {
   const was = g.fetch, asked: string[] = [];
   g.fetch = async (url: string) => { asked.push(url); return { ok: true, status: 200, json: async () => ({ context: { id: 'client:7', name: 'Acme' } }) }; };
   try {
-    app({ op: 'lock', locked: true });
     loc.hash = '#/new?context=client:7'; S.routeFromHash();
-    assert.deepEqual([S.get().current, asked], ['new', []]);
-    app({ op: 'lock', locked: false });
     await until(() => S.get().linked, 'the background');
-    assert.deepEqual([S.get().linked.name, S.get().newDraft.contextId, asked.length], ['Acme', 'client:7', 1]);
-    app({ op: 'lock', locked: true }); app({ op: 'lock', locked: false }); await tick();
-    assert.equal(asked.length, 1, 'once');
+    assert.deepEqual([S.get().current, S.get().linked.name, S.get().newDraft.contextId, asked], ['new', 'Acme', 'client:7', ['/api/context?id=client%3A7']]);
   } finally { g.fetch = was; S.unlink(); }
+  assert.deepEqual([S.get().linked, S.get().newDraft.contextId, loc.hash], [null, null, '#/new']);
 });
 
-// ---------- the spoken passcode ----------
-const until_ = () => Date.now() + 10 * 60_000;
-/** Everything the page has kept or shown so far, as text. */
-const traces = () => JSON.stringify([S.get().drafts, S.get().outbox, S.get().toasts, [...store], line().sent.filter((m) => m.t !== 'voiceUnlock')]);
-/** Says `words` into chat `sid` and waits until they are written down. */
-const speakTo = async (sid: string, words: string) => {
-  S.select(sid); said = words; notes = [];
-  await tick(1000);
-  assert.equal(await V.startRecording(sid), true);
-  await tick(20); V.stopRecording();
-  await until(() => events.includes('transcribe'), 'the trip to text'); await tick(20);
-};
-
-test('"unlock ..." to a locked phone goes to the server alone: never sent, never a draft, never shown', async () => {
-  app({ op: 'lock', locked: true }); for (const m of line().asked('lock')) line().hear({ t: 'res', rid: m.rid, ok: true }); await tick();
-  const sid = crypto.randomUUID(); line().hear({ t: 'sessions', sessions: [{ id: sid, title: 'x', provider: 'claude', status: 'idle' }] });
-  const talked = () => line().asked('new').length + line().asked('send').length, before = talked(), asks = () => line().asked('voiceUnlock');
-  V.setKeep(false);
-
-  // Refused: a low note and the server's own words, nothing of their.
-  await speakTo(sid, 'Claude, unlock seven seven zebra');
-  assert.equal(asks().at(-1).phrase, 'seven seven zebra');
-  line().hear({ t: 'res', rid: asks().at(-1).rid, ok: false, error: 'That passcode is not right.' });
-  await until(() => notes.includes(220), 'the low note');
-  assert.equal(S.get().toasts.at(-1).text, 'That passcode is not right.');
-  assert.equal(S.get().phoneLocked, true);
-
-  // Nothing after "unlock", or only what to unlock: not even asked.
-  const n = asks().length;
-  for (const words of ['Unlock.', 'unlock my phone']) { await speakTo(sid, words); await until(() => notes.includes(220), 'the low note'); assert.equal(S.get().toasts.at(-1).text, 'Say unlock followed by your passcode.'); }
-  assert.equal(asks().length, n);
-
-  // Mute, or another chat, while it is being written down: these keep any other words as a draft.
-  slow = 100;
-  await speakTo(sid, 'Unlock seven seven zebra'); V.mute(); await tick(150);
-  assert.equal(asks().length, n);
-  V.unmute(sid); V.cancelRecording(); await tick(20);
-  await speakTo(sid, 'Passcode seven seven zebra'); S.select('new'); await tick(150);
-  assert.equal(asks().length, n + 1); await answer(asks().at(-1), false);
-  // The phone is unlocked by hand meanwhile: still no message.
-  await speakTo(sid, 'Unlock seven seven zebra'); app({ op: 'lock', locked: false }); await tick(150);
-  assert.equal(asks().length, n + 1); assert.equal(S.get().toasts.at(-1).text, 'Already unlocked.');
-  assert.equal(talked(), before);
-  assert.doesNotMatch(traces(), /zebra/);
-  app({ op: 'lock', locked: true }); await tick();
-  for (const m of line().asked('lock')) line().hear({ t: 'res', rid: m.rid, ok: true }); await tick();
+// ---------- a service worker an older version left ----------
+test('the old service worker and its push subscription go, another stays, and nothing here can break the page', async () => {
+  const { retireServiceWorker } = await load('retire-sw.ts'), did: string[] = [];
+  const reg = (at: string, more: object = {}) => ({ active: { scriptURL: at }, waiting: null, installing: null, unregister: async () => { did.push(`gone ${at}`); return true; },
+    pushManager: { getSubscription: async () => ({ unsubscribe: async () => { did.push(`unsubscribed ${at}`); return true; } }) }, ...more });
+  const mine = 'https://chat.test/sw.js', run = async (sw: unknown) => { did.length = 0; g.navigator.serviceWorker = sw; await retireServiceWorker(); return [...did]; };
+  const has = (...regs: object[]) => ({ getRegistrations: async () => regs });
+  try {
+    assert.deepEqual(await run(has(reg('https://chat.test/other/sw.js'), reg(mine), reg('https://chat.test/sw.js?x'), reg('https://else.test/sw.js'))), [`unsubscribed ${mine}`, `gone ${mine}`]);
+    assert.deepEqual(await run(has(reg(mine, { active: null, waiting: { scriptURL: mine }, pushManager: undefined }))), [`gone ${mine}`], 'one still waiting, in a browser with no push');
+    assert.deepEqual(await run(has(reg(mine, { pushManager: { getSubscription: async () => null } }))), [`gone ${mine}`], 'never subscribed');
+    assert.deepEqual(await run(has(reg(mine, { pushManager: { getSubscription: async () => { throw new Error('no'); } } }))), [`gone ${mine}`]);
+    for (const sw of [undefined, has(), { getRegistrations: async () => { throw new Error('insecure'); } }, has(reg(mine, { unregister: async () => { throw new Error('no'); } }))]) await run(sw);
+  } finally { delete g.navigator.serviceWorker; }
 });
 
-test('the right one opens the page and, in keep talking, the mic; "lock claude" shuts it, and "time to lock in" is a message', async () => {
-  const sid = crypto.randomUUID(); line().hear({ t: 'sessions', sessions: [{ id: sid, title: 'x', provider: 'claude', status: 'idle' }] });
-  const sends = () => line().asked('send').length, before = sends();
-  V.exitApp(); V.setKeep(true); // no answer to an earlier test's message is waited for
-  await speakTo(sid, 'Unlock seven seven zebra');
-  const had = mics, m = line().asked('voiceUnlock').at(-1), end = until_();
-  line().hear({ t: 'lock', on: false, voiceUntil: end }); line().hear({ t: 'policy', workerPolicy: { version: 1, tools: [], mcpServers: 0 } });
-  await answer(m);
-  assert.deepEqual([S.get().phoneLocked, S.get().voiceUntil, !!S.get().workerPolicy, S.get().toasts.at(-1).text], [false, end, true, 'Unlocked by voice.']);
-  await until(() => mics === had + 1, 'the mic, for what they say next');
-  assert.ok(notes.includes(1320));
-  V.cancelRecording(); await tick(20); V.setKeep(false);
-
-  await speakTo(sid, 'Time to lock in');
-  await until(() => sends() === before + 1, 'the message'); await answer(line().asked('send').at(-1));
-  assert.equal(line().asked('voiceLock').length, 0);
-
-  // Said again while it is open: the time starts anew, and it is still no message.
-  await speakTo(sid, 'Unlock seven seven zebra');
-  line().hear({ t: 'lock', on: false, voiceUntil: end + 1 }); await answer(line().asked('voiceUnlock').at(-1));
-  assert.equal(S.get().voiceUntil, end + 1);
-
-  await speakTo(sid, 'Lock Claude.');
-  const l = line().asked('voiceLock').at(-1);
-  line().hear({ t: 'lock', on: true, voiceUntil: null }); await answer(l);
-  assert.deepEqual([S.get().phoneLocked, S.get().voiceUntil, S.get().workerPolicy, S.get().toasts.at(-1).text], [true, null, null, 'Locked.']);
-  assert.equal(sends(), before + 1);
-  assert.doesNotMatch(traces(), /zebra/);
-});
-
-test('the phone locking, or the line dropping, ends it on the page at once; the server is told the phone is locked, not open', async () => {
-  const told = () => line().asked('lock').at(-1);
-  line().hear({ t: 'lock', on: false, voiceUntil: until_() }); assert.equal(S.get().phoneLocked, false);
-  app({ op: 'lock', locked: true });
-  assert.deepEqual([S.get().phoneLocked, S.get().voiceUntil, told().on], [true, null, true]);
-  line().hear({ t: 'lock', on: false, voiceUntil: until_() });
-  assert.equal(S.get().phoneLocked, true, 'sent before the server heard of the lock');
-  await answer(told());
-  line().hear({ t: 'lock', on: false, voiceUntil: until_() }); assert.equal(S.get().phoneLocked, false);
-  const n = Line.all.length;
-  line().shut();
-  assert.deepEqual([S.get().phoneLocked, S.get().voiceUntil], [true, null]);
-  win.fire('online'); assert.equal(Line.all.length, n + 1);
-  line().open(); assert.deepEqual(line().sent[0].t === 'lock' && line().sent[0].on, true, 'before anything else');
-  line().hear({ ...hello(), locked: true, voicePasscode: true, voiceUntil: null });
-  assert.equal(S.get().voicePasscodeConfigured, true);
-  line().hear({ t: 'voicePasscode', configured: false }); assert.equal(S.get().voicePasscodeConfigured, false);
-  await answer(told());
-});
-
-test('"Unlock phone" asks the app, which says when it was called off', async () => {
-  const was = bridge.postMessage, asked: any[] = [];
-  bridge.postMessage = (s: string) => { asked.push(JSON.parse(s)); };
-  try { S.requestDeviceUnlock(); } finally { bridge.postMessage = was; }
-  assert.deepEqual(asked, [{ op: 'unlock' }]);
-  const n = S.get().toasts.at(-1).id;
-  app({ op: 'unlockResult', ok: true }); assert.equal(S.get().toasts.at(-1).id, n);
-  app({ op: 'unlockResult', ok: false }); assert.equal(S.get().toasts.at(-1).text, 'Unlock cancelled.');
-  app({ op: 'lock', locked: false });
-});
-
-// ---------- what is on the screen, drawn by the page's own components: a page just opened, with a phone that locks ----------
+// ---------- what is on the screen, drawn by the page's own components: a page just opened ----------
 const CHAT = crypto.randomUUID(), OTHER = crypto.randomUUID(), WORKER = crypto.randomUUID(), TERM = crypto.randomUUID();
 const chat = (id: string, title: string, over: object = {}) => ({ id, title, name: null, claudeTitle: '', liveName: '', firstPrompt: '', lastPrompt: '', groupId: null, pinned: false, archived: false, cwd: '/', firstAt: 1, lastAt: Date.now(), lastAsstAt: 0, nPrompts: 1,
   provider: 'claude', where: 'here', status: 'idle', pid: 1, unread: false, error: null, automation: false, createdHere: true, hasTranscript: true, model: 'opus', mode: 'bypassPermissions', baseMode: 'bypassPermissions', effort: 'high', bgTasks: 0, asking: null,
@@ -497,11 +218,11 @@ const LIST = [chat(CHAT, 'Plan the launch', { groupId: 'g1', bgTasks: 1, heartbe
   chat(OTHER, 'Lights and fans', { where: 'closed', status: 'closed', lastAt: OLD }), chat(WORKER, 'Fix the parser', { workerOf: CHAT }), chat(TERM, 'In a terminal', { where: 'terminal' })];
 const ITEMS = [{ key: 'u1', k: 'user', at: 1, text: 'What is left to do?' }, { key: 'a1:0', k: 'text', at: 2, text: 'Two things are left.' }];
 
-test('on screen: a locked page has every chat to read and talk to and no control that changes one, from the start and from the moment it locks', async (t) => {
+test('on screen: every chat, and every control of the list, of a chat and of its menu; each asks the server for what it says', async (t) => {
   furnish(doc, g); g.navigator.userAgent = 'test';
   const wasFetch = g.fetch, posts: string[] = [];
   g.fetch = async (url: string, o: any) => { if (o?.method === 'POST') posts.push(url);
-    const body = url.startsWith('/api/fleet') ? { fleet: { tape: null, at: Date.now(), failed: false } } : url === '/api/swear' ? { on: true, available: true } : url === '/api/voice' ? { available: false, voices: [] } : o?.method === 'POST' ? { ok: true, undo: 't' } : null;
+    const body = url.startsWith('/api/fleet') ? { fleet: { tape: null, at: Date.now(), failed: false } } : url === '/api/swear' ? { on: true, available: true } : o?.method === 'POST' ? { ok: true, undo: 't' } : null;
     return { ok: !!body, status: body ? 200 : 404, json: async () => body }; };
   loc.hash = '#/fleet'; // where they were when the page was last open
   const { createElement } = await import('react'), { createRoot } = await import('react-dom/client');
@@ -511,9 +232,8 @@ test('on screen: a locked page has every chat to read and talk to and no control
   app1.render(createElement(App, null)); await until(() => Line.all.length > lines, 'its line');
   const wire = Line.all.at(-1)!;
   /** Answers all the page asks: the open chat's conversation, and yes to the rest. */
-  const answerAll = () => { for (const m of wire.sent.splice(0)) wire.hear({ t: 'res', rid: m.rid, ok: true, ...(m.t === 'sub' ? { items: m.id === CHAT ? ITEMS : [], start: 0, overlay: null, arrived: [], found: false, cut: null, interactions: m.id === CHAT ? [{ requestId: 'q', tool: 'Bash', input: { command: 'ls' }, at: 1 }] : [], bg: [{ task_id: 'b1', description: 'dev server' }], commands: ['compact'] } : {}) }); };
+  const answerAll = () => { for (const m of wire.sent.splice(0)) wire.hear({ t: 'res', rid: m.rid, ok: true, ...(m.t === 'sub' || m.t === 'peek' ? { items: m.id === CHAT ? ITEMS : [], start: 0, overlay: null, arrived: [], found: false, cut: null, interactions: m.id === CHAT ? [{ requestId: 'q', tool: 'Bash', input: { command: 'ls' }, at: 1 }] : [], bg: [{ task_id: 'b1', description: 'dev server' }], commands: ['compact'] } : {}) }); };
   const settle = async () => { for (let i = 0; i < 6; i++) { await tick(5); answerAll(); } };
-  const lock = async (on: boolean) => { app({ op: 'lock', locked: on }); if (!on) { wire.hear({ t: 'sessions', sessions: LIST }); wire.hear({ t: 'health', health: null }); } await settle(); };
   /** The names of everything on screen that can be used: its words, its label or its hint. */
   const usable = () => all(root).filter((e) => /^(BUTTON|SELECT|TEXTAREA|INPUT)$/.test(e.tagName) && !(() => { for (let x: any = e; x; x = x.parentNode) if (x.attrs?.has('disabled')) return true; return false; })())
     .map((e) => [e.tagName === 'SELECT' ? '' : e.textContent, e.getAttribute('aria-label'), e.getAttribute('title')].filter(Boolean).join(' | '));
@@ -521,94 +241,40 @@ test('on screen: a locked page has every chat to read and talk to and no control
   const button = (what: RegExp) => all(root).find((e) => e.tagName === 'BUTTON' && what.test(`${e.textContent} | ${e.getAttribute('aria-label')}`))!;
   const says = (what: string) => root.textContent.includes(what);
 
-  const SIDE = { devices: /Phone and other devices/, fleet: /fleet in its own app|What your agents/, switch: /runs every new chat/, 'take over all': /^Take over 1 idle/, 'group menu': /Group menu/, 'chat menu': /Session menu/, 'new group': /^\s*New group$/, 'archive old': /idle over 7 days/ };
-  const HEAD = { rename: /Rename \(F2\)/, group: /^Group$/, heartbeat: /End the heartbeat/, 'mark done': /^Mark done/, stop: /Stop the claude process/, branch: /Branch from here/, answer: /^(Allow|Deny)$/, swear: /^Swear/ };
-  const MENU = { model: /^Model:/, effort: /^Effort:/, permissions: /^Permissions:/, plan: /^Plan mode/, 'auto-pick': /Auto-pick/, 'auto-compact': /Auto-compact/, compact: /^Compact now/, branch: /^Branch from now/, terminal: /^Open in terminal/, stop: /^Stop process/, pin: /^Pin to top/, archive: /^Archive▸?$|^Archive$/, move: /^Move to/ };
-  const NEW = { setup: /edit or delete setups/ };
+  const SIDE = { fleet: /fleet in its own app|What your agents/, switch: /runs every new chat/, 'take over all': /^Take over 1 idle/, 'group menu': /Group menu/, 'chat menu': /Session menu/, 'new group': /^\s*New group$/, 'archive old': /idle over 7 days/, guide: /^\s*Guide/ };
+  const HEAD = { rename: /Rename \(F2\)/, group: /^Group$/, heartbeat: /End the heartbeat/, 'mark done': /^Mark done/, stop: /Stop the claude process/, branch: /Branch from here/, answer: /^(Allow|Deny)$/, swear: /^Swear/, attach: /^Attach files/ };
+  const MENU = { model: /^Model:/, effort: /^Effort:/, permissions: /^Permissions:/, plan: /^Plan mode/, 'auto-pick': /Auto-pick/, 'auto-compact': /Auto-compact/, compact: /^Compact now/, branch: /^Branch from now/, terminal: /^Open in terminal/, stop: /^Stop process/, pin: /^Pin to top/, archive: /^Archive▸?$|^Archive$/, move: /^Move to/, id: /^Copy session id/ };
   const shown = (xs: Record<string, RegExp>) => Object.entries(xs).filter(([, re]) => has(re)).map(([k]) => k);
-  const readable = () => { for (const s of ['Plan the launch', 'Lights and fans', 'In a terminal']) assert.ok(says(s), s); };
+  const GONE = /phone|voice|talk|\bmic\b|passcode|unlock|\bmute\b|alerts/i;
 
-  // Opened, and nobody has said yet how the phone stands: taken for locked.
-  wire.open(); wire.hear({ ...hello(), locked: true, sessions: LIST, groups: [{ id: 'g1', name: 'Work', sort: 1, n: 0 }], compact: { pct: 80, tokens: 0, quietMin: 5 } });
+  wire.open(); wire.hear({ ...hello(), sessions: LIST, groups: [{ id: 'g1', name: 'Work', sort: 1, n: 0 }], compact: { pct: 80, tokens: 0, quietMin: 5 } });
   await settle();
-  assert.deepEqual([P.get().phoneLocked, P.get().current, loc.hash], [true, 'new', '#/new'], 'not the fleet');
-  assert.ok(!says('How far back') && !button(/Read again/));
-  assert.deepEqual([shown(SIDE), shown(NEW)], [[], []]);
-  readable(); assert.ok(says('Phone locked:'));
-  assert.ok(has(/^Unlock phone$/) && !says('your passcode'));
-  wire.hear({ t: 'voicePasscode', configured: true }); await settle(); assert.ok(says('or say “unlock” and your passcode'));
-  // A chat asks for it: just that, and a way to call it off.
-  const asks = { id: 'p1', sid: CHAT, reason: 'Read email', expiresAt: Date.now() + 90_000 };
-  wire.hear({ t: 'passcodePrompt', prompt: asks }); await settle();
-  assert.ok(says('Say your passcode to continue') && !says('Phone locked:'));
-  wire.sent.length = 0; click(button(/^Cancel \|/)); await tick(5);
-  assert.deepEqual([wire.sent.map((m: any) => [m.t, m.promptId]), P.get().passcodePrompt], [[['passcodeCancel', 'p1']], null]);
-  assert.ok(!says('Say your passcode') && says('Phone locked:'));
-  wire.hear({ t: 'passcodePrompt', prompt: asks }); wire.hear({ t: 'passcodePrompt', prompt: null }); await settle(); assert.ok(!says('Say your passcode'));
-
-  // It turns out to be unlocked: the page they had asked for, and everything on it.
-  await lock(false);
-  assert.deepEqual([P.get().current, loc.hash, !!button(/Read again/)], ['fleet', '#/fleet', true]);
+  assert.deepEqual([P.get().current, loc.hash, !!button(/Read again/)], ['fleet', '#/fleet', true], 'the page they had asked for');
   assert.deepEqual(shown(SIDE), Object.keys(SIDE));
+  for (const s of ['Plan the launch', 'Lights and fans', 'In a terminal']) assert.ok(says(s), s);
+  P.select('new'); await settle();
+  assert.ok(has(/edit or delete setups/));
+  assert.deepEqual(usable().filter((n) => GONE.test(n)), []);
 
-  assert.ok(!says('Phone locked:') && !says('Voice unlocked'));
-  // Locked with the fleet open: closed at once, and not opened again by any way in.
-  await lock(true);
-  assert.deepEqual([P.get().current, loc.hash, !!button(/Read again/)], ['new', '#/new', false]);
-  P.select('fleet'); loc.hash = '#/fleet'; P.routeFromHash(); await settle();
-  assert.deepEqual([P.get().current, loc.hash], ['new', '#/new']);
-  await lock(false);
-  assert.equal(P.get().current, 'new', 'nor by the unlock, once they have seen it close');
-  assert.deepEqual(shown(NEW), ['setup']);
-
-  // Open by the spoken passcode: for how long, and a way back; the passcode itself is not their to change there.
-  await lock(true);
-  wire.hear({ t: 'lock', on: false, voiceUntil: Date.now() + 9.5 * 60_000 }); await settle();
-  assert.ok(says('Voice unlocked (expires in 10m)') && !says('Phone locked:') && !has(/^Unlock phone$/));
-  click(button(/Phone and other devices/)); await settle();
-  assert.ok(says('Voice passcode') && says('Unlock the phone itself to change this.') && !has(/Minutes unlocked/));
-  wire.sent.length = 0; click(button(/^Lock now/)); await tick(5);
-  assert.deepEqual(wire.sent.map((m: any) => m.t), ['voiceLock']);
-  await lock(false);
-  click(button(/Phone and other devices/)); await settle();
-  assert.ok(has(/Voice passcode/) && has(/Minutes unlocked/));
-  click(button(/^Close|\| Close/)); await settle();
-
-  // Their chat, with its menu open, when the phone locks. Nothing but the lock happens in between.
   P.select(CHAT); await settle();
   click(button(/Session actions/)); await settle();
   assert.deepEqual([shown(SIDE), shown(HEAD), shown(MENU)], [Object.keys(SIDE), Object.keys(HEAD), Object.keys(MENU)]);
-  await lock(true);
-  assert.equal(P.get().current, CHAT);
-  assert.deepEqual([shown(SIDE), shown(HEAD), shown(MENU)], [[], [], []]);
-  assert.ok(has(/^Copy session id/), 'the menu is still there with what changes nothing');
-  readable(); for (const s of ['What is left to do?', 'Two things are left.', 'Unlock your phone to answer.']) assert.ok(says(s), s);
-  assert.ok(all(root).some((e) => e.tagName === 'TEXTAREA') && all(root).some((e) => e.getAttribute('aria-label') === 'Send'));
-  loc.hash = '#/fleet'; P.routeFromHash(); await settle();
-  assert.deepEqual([P.get().current, loc.hash], [CHAT, `#/s/${CHAT}`], 'they stay in their chat');
+  for (const s of ['What is left to do?', 'Two things are left.']) assert.ok(says(s), s);
+  assert.deepEqual(usable().filter((n) => GONE.test(n)), []);
 
-  // A chat in a terminal is not taken over, and a worker opens as a chat of its own, with no drawer.
-  P.select(TERM); await settle(); assert.ok(!has(/Take over/));
-  P.openSession(WORKER); await settle(); assert.deepEqual([P.get().current, P.get().drawerId], [WORKER, null]);
+  // A chat in a terminal can be taken over; a worker opens in the drawer beside its boss's chat.
+  P.select(TERM); await settle(); assert.ok(has(/^\s*Take over$|^\s*Take over \|/));
+  P.openSession(WORKER); await settle(); assert.deepEqual([P.get().current, P.get().drawerId], [CHAT, WORKER]);
+  P.closeDrawer();
+  wire.hear({ t: 'session', id: CHAT, s: chat(CHAT, 'Plan the launch', { status: 'busy' }) }); await settle();
+  assert.ok(has(/Stop this reply/));
 
-  // Only a reply to the locked phone itself can be stopped from it.
-  P.select(CHAT);
-  for (const [mode, stop] of [['bypassPermissions', false], ['locked', true]] as const) {
-    wire.hear({ t: 'session', id: CHAT, s: chat(CHAT, 'Plan the launch', { status: 'busy', mode }) }); await settle();
-    assert.equal(has(/Stop this reply/), stop, mode);
-  }
-
-  // No helper behind any of those controls asks the server for anything.
-  posts.length = 0; wire.sent.length = 0;
-  for (const f of [() => P.rename(CHAT, 'x'), () => P.setPinned(CHAT, true), () => P.setArchived(CHAT, true), () => P.setDone(CHAT, true), () => P.moveToGroup(CHAT, null), () => P.archiveIdle(7), () => P.createGroup('x'), () => P.renameGroup('g1', 'x'), () => P.deleteGroup('g1'), () => P.reorderGroups(['g1']),
-    () => P.undo('t'), () => P.setBoss('claude'), () => P.saveSetup({ name: 'x' }), () => P.deleteSetup('x'), () => P.pairDevice(), () => P.removeDevice('x'), () => P.attachFile(CHAT, new File(['x'], 'x.txt')), () => P.post('/api/swear', { on: false }),
-    () => P.setModel(CHAT, 'opus'), () => P.setEffort(CHAT, 'low'), () => P.setMode(CHAT, 'manual'), () => P.setAutoRoute(CHAT, true), () => P.setAutoCompact(CHAT, true), () => P.stopTask(CHAT, 'b1'), () => P.branch(CHAT), () => P.retryClaude(CHAT), () => P.clearHeartbeat(CHAT), () => P.openInTerminal(CHAT),
-    () => P.takeOver(TERM), () => P.takeOverAll(), () => P.answer(CHAT, 'q', { behavior: 'deny', message: 'x' }), () => P.retryHealthEffect('heartbeat', 'x'), () => P.cancelWorkerRetry(WORKER), () => P.dismissHealthCrash('x'), () => P.refreshHealthRules()]) await f();
-  assert.deepEqual([posts, wire.sent.map((m: any) => m.t).filter((x: string) => x !== 'seen')], [[], []]);
-  assert.match(P.get().toasts.at(-1).text, /^Unlock your phone to /);
-
-  await lock(false);
-  assert.deepEqual([shown(SIDE).length, shown(MENU).length], [Object.keys(SIDE).length, Object.keys(MENU).length], 'and all of it back, once unlocked');
+  posts.length = 0;
+  await P.rename(CHAT, 'x'); await P.deleteSetup('x');
+  assert.deepEqual(posts, [`/api/sessions/${CHAT}/name`, '/api/setups/delete']);
+  const asks = async (f: () => unknown) => { wire.sent.length = 0; const done = f(), m = wire.sent.find((x: any) => x.t !== 'seen'); answerAll(); await done; return m?.t; };
+  assert.deepEqual([await asks(() => P.setModel(CHAT, 'opus')), await asks(() => P.stopTask(CHAT, 'b1')), await asks(() => P.clearHeartbeat(CHAT)), await asks(() => P.openInTerminal(CHAT)), await asks(() => P.answer(CHAT, 'q', { behavior: 'deny', message: 'x' })), await asks(() => P.refreshHealthRules())],
+    ['model', 'stopTask', 'heartbeat', 'terminal', 'respond', 'healthRefreshRules']);
 });
 
 test('on screen: New belongs to nobody, a name typed first picks who and brings their own settings, and the list can show one boss\'s chats', async (t) => {
@@ -624,8 +290,7 @@ test('on screen: New belongs to nobody, a name typed first picks who and brings 
   const sent: any[] = [], says = (what: string) => root.textContent.includes(what);
   const list = [...LIST, chat(GEM, 'Pantry for the week', { provider: 'gemini' }), chat(crypto.randomUUID(), 'Ask about the shelf', { workerOf: GEM, status: 'waiting' })];
   const setups = [{ id: 's1', name: 'Quick Gemini', boss: 'gemini', model: null, effort: null, mode: null, prompt: '', notes: '' }];
-  wire.open(); app({ op: 'lock', locked: false }); wire.hear({ ...hello(), boss: 'gemini', locked: false, setups, sessions: list, groups: [{ id: 'g1', name: 'Work', sort: 1, n: 0 }, { id: 'g2', name: 'Empty one', sort: 2, n: 1 }] });
-  wire.hear({ t: 'sessions', sessions: list }); await settle();
+  wire.open(); wire.hear({ ...hello(), boss: 'gemini', setups, sessions: list, groups: [{ id: 'g1', name: 'Work', sort: 1, n: 0 }, { id: 'g2', name: 'Empty one', sort: 2, n: 1 }] }); await settle();
   /** What the setting called this shows, and what it offers. */
   const field = (label: string) => { const l = all(root).find((e) => e.tagName === 'LABEL' && e.textContent.startsWith(label))!; return l.options.map((o) => o.textContent); };
 
@@ -684,13 +349,13 @@ test('on screen: Codex on the switch, in New with models and efforts of its own,
   t.after(async () => { app1.unmount(); await tick(20); });
   app1.render(createElement(App, null)); await until(() => Line.all.length > lines, 'its line');
   const wire = Line.all.at(-1)!, OWN = crypto.randomUUID(), STAND = crypto.randomUUID(), look = (doc as any).documentElement.dataset, sent: any[] = [];
-  const settle = async () => { for (let i = 0; i < 6; i++) { await tick(5); for (const m of wire.sent.splice(0)) { if (!['sub', 'unsub', 'seen', 'ping', 'lock'].includes(m.t)) sent.push(m); wire.hear({ t: 'res', rid: m.rid, ok: true, ...(m.t === 'sub' ? { items: [], start: 0, overlay: null } : {}) }); } } };
+  const settle = async () => { for (let i = 0; i < 6; i++) { await tick(5); for (const m of wire.sent.splice(0)) { if (!['sub', 'unsub', 'seen', 'ping'].includes(m.t)) sent.push(m); wire.hear({ t: 'res', rid: m.rid, ok: true, ...(m.t === 'sub' ? { items: [], start: 0, overlay: null } : {}) }); } } };
   const says = (what: string) => root.textContent.includes(what), buttons = () => all(root).filter((e) => e.tagName === 'BUTTON');
   const list = [chat(OWN, 'Rename the parser', { provider: 'codex', boss: 'codex', model: 'gpt-5.5', effort: 'low', codexThreadId: 'th' }), chat(STAND, 'Carry on for Claude', { provider: 'codex', boss: 'claude', retryAt: Date.now() + 3600_000 })];
   const setups = [{ id: 'x1', name: 'Deep Codex', boss: 'codex', model: 'gpt-5.6-sol', effort: 'max', mode: 'manual', prompt: '', notes: '' }, { id: 'c1', name: 'Claude one', boss: 'claude', model: null, effort: null, mode: null, prompt: '', notes: '' }];
   const codexModels = [{ id: 'gpt-6-astra', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] }, { id: 'gpt-5.6-sol', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] }, { id: 'gpt-5.5', efforts: ['low', 'medium', 'high', 'xhigh'] }];
-  wire.open(); app({ op: 'lock', locked: false });
-  wire.hear({ ...hello(), boss: 'codex', names: { claude: 'Claude', gemini: 'Gemini', codex: 'Dex' }, codexModels, locked: false, setups, sessions: list, groups: [] }); wire.hear({ t: 'sessions', sessions: list }); await settle();
+  wire.open();
+  wire.hear({ ...hello(), boss: 'codex', names: { claude: 'Claude', gemini: 'Gemini', codex: 'Dex' }, codexModels, setups, sessions: list, groups: [] }); await settle();
   assert.deepEqual([P.get().boss, P.get().names.codex], ['codex', 'Dex']);
 
   // The switch and the pills, each in the name the owner gave.
@@ -733,9 +398,4 @@ test('on screen: Codex on the switch, in New with models and efforts of its own,
   P.setBossFilter('codex'); await settle();
   assert.ok(says('Rename the parser') && !buttons().some((e) => e.textContent.includes('Carry on for Claude') && e.hasAttribute('data-sid')));
   P.setBossFilter('all');
-
-  // Locked: said before they try, with who can answer instead.
-  app({ op: 'lock', locked: true }); wire.hear({ t: 'lock', on: true, voiceUntil: null }); P.select('new'); await settle();
-  assert.ok(says("Dex cannot be held to a locked phone's limits.") && says('Dex cannot answer a locked phone.'));
-  app({ op: 'lock', locked: false }); wire.hear({ t: 'lock', on: false, voiceUntil: null }); await settle();
 });

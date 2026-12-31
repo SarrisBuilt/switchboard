@@ -27,13 +27,11 @@ export function writeGuideDismissed(dismissed: boolean, storage?: Pick<Storage, 
   } catch { return false; }
 }
 
-export const shouldShowGuideCard = ({ phoneLocked, guide, dismissed }: { phoneLocked: boolean; guide: GuidePaths | null; dismissed: boolean }): boolean => !phoneLocked && !!guide && !dismissed;
+export const shouldShowGuideCard = ({ guide, dismissed }: { guide: GuidePaths | null; dismissed: boolean }): boolean => !!guide && !dismissed;
 
-/** What a 'guide' message changes in the store. Null while the phone is locked: one that was still on its way when it locked shows nothing. */
-export function applyGuideMessage(state: { phoneLocked: boolean; guide: GuidePaths | null; defaultCwd: string }, msg: { guide?: GuidePaths | null; defaultCwd?: unknown }): { guide: GuidePaths | null; defaultCwd: string } | null {
-  if (state.phoneLocked) return null;
-  return { guide: msg.guide ?? null, defaultCwd: typeof msg.defaultCwd === 'string' ? msg.defaultCwd : state.defaultCwd };
-}
+/** What a 'guide' message changes in the store. */
+export const applyGuideMessage = (state: { defaultCwd: string }, msg: { guide?: GuidePaths | null; defaultCwd?: unknown }): { guide: GuidePaths | null; defaultCwd: string } =>
+  ({ guide: msg.guide ?? null, defaultCwd: typeof msg.defaultCwd === 'string' ? msg.defaultCwd : state.defaultCwd });
 
 const STATUS_LABEL: Record<string, string> = { active: 'Active', staged: 'Written, not active', bundled: 'Bundled default', custom_resolver: 'Custom resolver', missing: 'Not created yet' };
 export const guideStatusLabel = (status: string): string => STATUS_LABEL[status] ?? status;

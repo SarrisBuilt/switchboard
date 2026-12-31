@@ -9,7 +9,7 @@ import { loginEnv } from './env.ts';
 import type { Registry } from './registry.ts';
 import { ensureSafeRunDir, isAlive, isOurClaude, launchTerminal, shq } from './platform.ts';
 import { UserError, ConfirmError, validId, noteArgs, type Engine, type Extra, type StartOpts } from './engine.ts';
-import { LOCKED, assertWorkerLaunch, execFlags, type Launch } from './launch.ts';
+import { assertWorkerLaunch, execFlags, type Launch } from './launch.ts';
 export { shq } from './platform.ts';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -43,11 +43,10 @@ export class Ownership {
    * Close the terminal copy (only when idle), then resume the session here. Background tasks
    * belong to the process, so stopping it ends them: that needs an explicit `force`.
    */
-  takeover(id: string, opts: () => StartOpts, bgTasks = 0, force = false, check: () => void = () => {}) {
+  takeover(id: string, opts: () => StartOpts, bgTasks = 0, force = false) {
     if (!validId(id)) throw new UserError('Bad session id');
     if (config.takeoverScope && !opts().cwd.startsWith(config.takeoverScope)) throw new UserError('Outside this instance\'s take-over scope.');
     return this.exclusive(id, async () => {
-      check(); // the caller may have been signed out while this waited its turn
       if (this.engine.runtimes.has(id)) return;
       this.registry.scan(); // fresh status, not the last poll
       const holders = this.registry.holders(id, this.engine.ourPids());
@@ -88,17 +87,15 @@ export class Ownership {
   }
 
   /** Stop the copy here, then open the session in a new terminal tab. */
-  openInTerminal(id: string, cwd: string, launch: () => Launch, more: () => Promise<Extra>, check: () => void = () => {}) {
+  openInTerminal(id: string, cwd: string, launch: () => Launch, more: () => Promise<Extra>) {
     if (!validId(id)) throw new UserError('Bad session id');
     return this.exclusive(id, async () => {
-      check();
       const rt = this.engine.runtimes.get(id);
       if (rt && (rt.inFlight > 0 || rt.turn)) throw new UserError('Still replying. Stop it first, then open in a terminal.');
       if (rt && rt.bgTasks.length) throw new UserError(`${rt.bgTasks.length} background task${rt.bgTasks.length > 1 ? 's are' : ' is'} still running here; moving it would stop ${rt.bgTasks.length > 1 ? 'them' : 'it'}. Wait, or stop ${rt.bgTasks.length > 1 ? 'them' : 'it'} from the header.`);
       if (this.registry.holders(id, this.engine.ourPids()).length) throw new UserError('Already open in a terminal.');
       const runDir = ensureSafeRunDir(config.runDir); // the hook's marker lives there
       const extra = noteArgs(await more(), `${runDir}/${id}.t${Date.now().toString(36)}.note`); // before anything stops: if this cannot be had, the copy here keeps running
-      check();
       const command = terminalCommand(id, launch(), extra); // read inside the gate, and also before anything stops: it throws for a worker that would start too wide
       owners.set(id, 'handoff', 'stopping here');
       try {
@@ -131,15 +128,14 @@ export class Ownership {
 
 /** What the new tab's shell runs. Throws when a worker would start with more than it may have. */
 export function terminalCommand(id: string, l: Launch, extra: { args: string[]; env: Record<string, string> }): string {
-  // No page tool for a worker or a locked chat (engine.ts buildClaudeLaunch), not even one ~/.bashrc or the terminal itself turned on.
-  const noPages = !!l.worker || l.mode === LOCKED;
-  const env = noPages ? Object.fromEntries(Object.entries(extra.env).filter(([k]) => k !== 'CLAUDE_CODE_ARTIFACT')) : extra.env;
+  // No page tool for a worker (engine.ts buildClaudeLaunch), not even one ~/.bashrc or the terminal itself turned on.
+  const env = l.worker ? Object.fromEntries(Object.entries(extra.env).filter(([k]) => k !== 'CLAUDE_CODE_ARTIFACT')) : extra.env;
   const flagsArr = [...execFlags(l), ...extra.args];
-  if (l.worker && l.mode !== LOCKED) assertWorkerLaunch(flagsArr, env);
+  if (l.worker) assertWorkerLaunch(flagsArr, env);
   // `command claude`: the shell alias must not add its own skip-permissions flag to a
   // session that is meant to ask. Quoted for the shell: the [1m] aliases, and free text in the extras.
   const flags = flagsArr.map(shq).join(' ');
   // Set on the command itself: a tab of an already running terminal does not inherit our environment.
   const vars = Object.entries(env).map(([k, v]) => `${k}=${shq(v)} `).join('');
-  return `${noPages ? 'unset CLAUDE_CODE_ARTIFACT; ' : ''}${vars}command claude --resume ${id} ${flags}; exec bash`;
+  return `${l.worker ? 'unset CLAUDE_CODE_ARTIFACT; ' : ''}${vars}command claude --resume ${id} ${flags}; exec bash`;
 }

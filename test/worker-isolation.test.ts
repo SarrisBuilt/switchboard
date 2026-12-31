@@ -18,8 +18,8 @@ const resolver = path.join(dir, 'resolver.mjs');
 fs.writeFileSync(resolver, "console.log(JSON.stringify({ main: { provider: 'claude', alias: 'opus', effort: 'high' } }));");
 // Set before the server modules load: they read the environment once.
 Object.assign(process.env, { SB_DATA: dir, SB_RUN: path.join(dir, 'run'), SB_PORT: String(port), SB_CLAUDE_DIR: path.join(dir, 'claude'), SB_CWD: dir,
-  SB_ROUTER_CMD: '', SB_CONTEXT_CMD: '', SB_CLAUDE_ARGS: '', SB_POLICY_RESOLVER: resolver, SB_LOCKED_MCP: path.join(dir, 'locked-mcp.json') });
-const { LOCKED, MODES, WORKER_POLICY, WORKER_TOOLS, assertWorkerLaunch, execFlags, stripWorkerOverrides, workerFlags } = await import('../server/launch.ts');
+  SB_ROUTER_CMD: '', SB_CONTEXT_CMD: '', SB_CLAUDE_ARGS: '', SB_POLICY_RESOLVER: resolver });
+const { MODES, WORKER_POLICY, WORKER_TOOLS, assertWorkerLaunch, execFlags, stripWorkerOverrides, workerFlags } = await import('../server/launch.ts');
 const { Engine, SHIM_VERSION, buildClaudeLaunch } = await import('../server/engine.ts');
 const { Registry } = await import('../server/registry.ts');
 const { config } = await import('../server/config.ts');
@@ -58,16 +58,14 @@ test('the worker\'s tools are a fixed list: what it needs to code, nothing that 
   assert.deepEqual(workerFlags(), ['--strict-mcp-config', '--tools', TOOLS]);
 });
 
-test('flags: a normal chat as before, a worker limited in every mode, and the locked phone over both', () => {
+test('flags: a normal chat as before, and a worker limited in every mode', () => {
   assert.deepEqual(execFlags({ model: 'opus', effort: 'high', mode: null }), ['--dangerously-skip-permissions', '--model', 'opus', '--effort', 'high']);
   assert.deepEqual(execFlags({ ...none, mode: 'manual', worker: false }), ['--allow-dangerously-skip-permissions', '--permission-mode', 'manual']);
   assert.deepEqual(execFlags({ model: 'opus', effort: 'high', mode: null, worker: true }), ['--dangerously-skip-permissions', '--strict-mcp-config', '--tools', TOOLS, '--model', 'opus', '--effort', 'high']);
-  for (const mode of [null, ...MODES.filter((m) => m !== LOCKED), 'plan']) {
+  for (const mode of [null, ...MODES, 'plan']) {
     const plain = execFlags({ ...none, mode });
     assert.deepEqual(execFlags({ ...none, mode, worker: true }), [...plain, ...workerFlags()], String(mode));
   }
-  assert.deepEqual(execFlags({ ...none, mode: LOCKED, worker: true }), execFlags({ ...none, mode: LOCKED }));
-  assert.equal(execFlags({ ...none, mode: LOCKED, worker: true })[execFlags({ ...none, mode: LOCKED }).indexOf('--tools') + 1], '');
 });
 
 test('instance-wide flags lose their tool servers and tool lists, with every value, and nothing else', () => {
@@ -190,10 +188,6 @@ test('a worker launch is isolated whatever the instance flags and the launch ext
   for (const args of [['--mcp-config', 'x.json'], ['--mcp-config={}'], ['--tools', 'default'], ['--tools=default']]) assert.throws(() => build(id, {}, { args, env: {} }), /The worker was not started/);
   assert.throws(() => build(id, {}, { args: ['--'], env: {} }), /The worker was not started: an end-of-options separator/);
   withArgs(['--'], () => assert.throws(() => build(id), /The worker was not started: an end-of-options separator/));
-  // The locked phone's limits stand alone, a worker's row or not.
-  const locked = build(id, { launch: { ...none, mode: LOCKED } }, { args: [], env: { CLAUDE_CODE_ARTIFACT: '1' } });
-  assert.equal(locked.args[locked.args.indexOf('--tools') + 1], '');
-  assert.deepEqual([locked.env.CLAUDE_CODE_ARTIFACT, locked.fallback.enabled], [undefined, false]);
 });
 
 test('any other chat starts as before', () => {
@@ -498,7 +492,6 @@ test('opened in a terminal, a worker keeps its limits and a normal chat its exac
     `FOO='a b' CLAUDE_CODE_ARTIFACT='1' command claude --resume ${id} '--dangerously-skip-permissions' '--model' 'opus[1m]' '--settings' 'it'\\''s'; exec bash`);
   assert.equal(terminalCommand(id, { ...none, worker: true }, extra),
     `unset CLAUDE_CODE_ARTIFACT; FOO='a b' command claude --resume ${id} '--dangerously-skip-permissions' '--strict-mcp-config' '--tools' '${TOOLS}' '--settings' 'it'\\''s'; exec bash`);
-  assert.match(terminalCommand(id, { ...none, mode: LOCKED }, extra), /^unset CLAUDE_CODE_ARTIFACT; FOO='a b' command claude /);
   for (const args of [['--mcp-config', 'x.json'], ['--mcp-config={}'], ['--tools', 'default'], ['--']]) assert.throws(() => terminalCommand(id, { ...none, worker: true }, { args, env: {} }), /The worker was not started/);
 });
 
@@ -521,7 +514,7 @@ test('a worker that would open too wide in a terminal keeps running here, with n
 });
 
 // ---------- the boss's call ----------
-test('start_worker launches an isolated worker; a chat answering the locked phone, or not known not to, gets none', async (t) => {
+test('start_worker launches an isolated worker, with its boss\'s own permissions', async (t) => {
   const sends: { id: string; text: string; opts: any }[] = [];
   const catalog = Object.assign(new EventEmitter(), { list: () => [], view: () => null, transcriptPath: () => null, touch() {}, addDir() {}, conv: async () => null, viewing: () => false });
   const engine = Object.assign(new EventEmitter(), { rate: null, runtimes: new Map(), lastSlash: [], noteUser() {}, isSettled: () => true,
@@ -531,20 +524,15 @@ test('start_worker launches an isolated worker; a chat answering the locked phon
   await new Promise<void>((done) => (server.listening ? done() : server.once('listening', () => done())));
   t.after(() => server.shutdown(200));
   const origin = `http://127.0.0.1:${port}`;
-  const start = async (over: object, locked: boolean | null = false) => {
-    const sid = chat(over); (engine.runtimes as Map<string, any>).set(sid, { locked, pending: new Map(), bgTasks: [], inFlight: 0, turn: false }); atomicJson(statePath(dir, sid), { provider: 'gemini' });
+  const start = async (over: object) => {
+    const sid = chat(over); (engine.runtimes as Map<string, any>).set(sid, { pending: new Map(), bgTasks: [], inFlight: 0, turn: false }); atomicJson(statePath(dir, sid), { provider: 'gemini' });
     const r = await fetch(`${origin}/api/crew`, { method: 'POST', headers: { origin, 'content-type': 'application/json', connection: 'close' },
       body: JSON.stringify({ sid, token: crew.crewToken(sid), tool: 'start_worker', args: { who: 'claude', task: 'Fix the parser.' } }) });
     return { sid, body: await r.json() as any };
   };
   const count = () => prefs.all().length;
-  for (const [locked, why] of [[true, /answering the locked phone cannot start workers/], [null, /does not say whether it runs with the locked phone's limits/]] as const) {
-    const refused = await start({}, locked);
-    assert.match(refused.body.error, why);
-    assert.deepEqual([sends.length, prefs.all().filter((p) => p.worker_of === refused.sid).length], [0, 0]);
-  }
-  // Stored as locked from before locking was the phone's: it means nothing now, for the chat or its worker.
-  const legacy = await start({ perm_mode: LOCKED });
+  // A mode an older version stored and there is none of any more: it means nothing now, for the chat or its worker.
+  const legacy = await start({ perm_mode: 'locked' });
   assert.equal(legacy.body.ok, true, JSON.stringify(legacy.body));
   assert.deepEqual([prefs.get(sends[0].id)?.perm_mode, sends[0].opts.launch.mode], [null, null]);
   sends.length = 0;

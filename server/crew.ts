@@ -10,7 +10,7 @@ import type { Effects } from './effects.ts';
 import type { HealthEntry } from './health.ts';
 import type { Conversation } from './transcript.ts';
 import { UserError, working, type BgTask } from './engine.ts';
-import { MODES, EFFORTS, MODELS, LOCKED, pick } from './launch.ts';
+import { MODES, EFFORTS, MODELS, pick } from './launch.ts';
 import { CODEX_EFFORTS, GEMINI_EFFORTS, codexModel, codexModelEfforts, isBoss, readProviderState, sessionBoss, type Boss } from './provider-state.ts';
 
 const read = <T>(k: string, empty: T): T => { try { return JSON.parse(meta.get(k) ?? '') as T; } catch { return empty; } };
@@ -28,7 +28,6 @@ export function cleanSetup(raw: any): Setup {
   if (boss === 'codex' && model && effort && !codexModelEfforts(model).includes(effort)) throw new UserError(`${model} has no ${effort} effort.`);
   const mode = pick(MODES, raw?.mode, 'permission mode');
   if (boss === 'codex' && mode === 'auto') throw new UserError(NO_CODEX_AUTO);
-  if (mode === LOCKED) throw new UserError('The locked phone mode cannot be saved in a setup.');
   return { id: /^[0-9a-f-]{36}$/.test(raw?.id ?? '') ? raw.id : crypto.randomUUID(), name, boss, model, effort, mode, prompt: str(raw?.prompt, 4000), notes: str(raw?.notes, 600) };
 }
 export const setups = {
@@ -1096,11 +1095,11 @@ export const tokenOk = (sid: string, token: unknown) => typeof token === 'string
 // ---- The council: three seats, one brief, the chat's boss rules (scripts/council-mcp.mjs) ----
 /**
  * The council's tool server as a chat is given it, the same whoever the boss is. Only a chat the owner started gets one:
- * never a worker, a locked phone chat or a chat another program opened.
+ * never a worker or a chat another program opened.
  */
-export function councilServer(sid: string, mode: string | null | undefined) {
+export function councilServer(sid: string) {
   const p = prefs.get(sid);
-  if (mode === LOCKED || p?.created_by !== 'ui' || p.worker_of) return null;
+  if (p?.created_by !== 'ui' || p.worker_of) return null;
   return { command: config.nodeBin, args: [config.councilMcp], env: { COUNCIL_DIR: path.join(config.dataDir, 'council'),
     COUNCIL_CLAUDE_BIN: config.claudeBin, COUNCIL_CODEX_BIN: config.codexBin, COUNCIL_AGY_BIN: config.geminiBin } };
 }
@@ -1108,14 +1107,14 @@ export function councilServer(sid: string, mode: string | null | undefined) {
 // ---- Google Workspace and Asana (scripts/google-mcp.mjs, scripts/asana-mcp.mjs) ----
 /**
  * Only a chat Gemini or Codex runs as its boss that the owner started on this hub ('ui', the only maker this hub records; a chat with no prefs
- * row or another maker is unknown provenance), never a locked phone chat and never a worker (a Claude worker writes code only).
+ * row or another maker is unknown provenance), never a worker (a Claude worker writes code only).
  */
-export const workspaceEligible = (provider: string, mode: string | null | undefined, p: { created_by: string | null; worker_of: string | null } | undefined, boss?: Boss) =>
-  (provider === 'gemini' || boss === 'codex') && mode !== LOCKED && p != null && p.created_by === 'ui' && !p.worker_of;
+export const workspaceEligible = (provider: string, p: { created_by: string | null; worker_of: string | null } | undefined, boss?: Boss) =>
+  (provider === 'gemini' || boss === 'codex') && p != null && p.created_by === 'ui' && !p.worker_of;
 /** The servers to start beside a chat, decided again at every launch (a resumed chat too). No credential goes in env or args, only where its file is. */
-export function workspaceServers(sid: string, mode: string | null | undefined): { name: string; command: string; args: string[]; env: Record<string, string> }[] {
+export function workspaceServers(sid: string): { name: string; command: string; args: string[]; env: Record<string, string> }[] {
   const st = readProviderState(config.dataDir, sid);
-  if (!workspaceEligible(st.provider, mode, prefs.get(sid), sessionBoss(st))) return [];
+  if (!workspaceEligible(st.provider, prefs.get(sid), sessionBoss(st))) return [];
   const set = (o: Record<string, string>) => Object.fromEntries(Object.entries(o).filter(([, v]) => v));
   const google = set({ ...config.googleFiles, SB_GCAL_OWNER: config.gcalOwner, SB_GCAL_CALENDARS: config.gcalCalendars, SB_GCAL_PROTECTED: config.gcalProtected, SB_TZ: config.timezone });
   return ([['google', config.googleMcp, google], ['asana', config.asanaMcp, set(config.asanaFiles)]] as const)

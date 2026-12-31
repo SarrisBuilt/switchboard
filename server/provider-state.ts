@@ -14,15 +14,25 @@ export type ProviderState = {
   boss?: Boss; // set for a chat made under Codex; absent in every file from before Codex could be the boss (sessionBoss)
   provider: 'claude' | 'codex' | 'gemini'; threadId?: string; retryAt?: number; sourceOffset?: number;
   hadCodex?: boolean; pending?: any[]; active?: string; handoff?: boolean; model?: string;
-  locked?: boolean; // the app folder threadId lives in: the locked phone's or the normal one (provider.ts startGemini). Unset = from before it was kept
   accepted?: string[]; // the latest messages this session took, by id, also once answered: a retry after a restart is known by it (provider.ts send)
 };
 export const providerDir = (dataDir: string) => path.join(dataDir, 'provider');
 export const journalPath = (dataDir: string, id: string) => path.join(providerDir(dataDir), `${id}.jsonl`);
 export const statePath = (dataDir: string, id: string) => path.join(providerDir(dataDir), `${id}.json`);
 export function readProviderState(dataDir: string, id: string): ProviderState {
-  try { return JSON.parse(fs.readFileSync(statePath(dataDir, id), 'utf8')); }
+  try { return fromOlder(JSON.parse(fs.readFileSync(statePath(dataDir, id), 'utf8'))); }
   catch (e: any) { if (e.code === 'ENOENT') return { provider: 'claude' }; throw e; }
+}
+/**
+ * An older version could hold a Gemini chat's session in a second app folder with limits of its own, and marked it `locked`.
+ * That session is never taken up again: the chat starts a new one in the normal folder, handed its own record.
+ */
+function fromOlder(st: ProviderState & { locked?: unknown }): ProviderState {
+  if (!st || typeof st !== 'object' || !('locked' in st)) return st;
+  const { locked, ...rest } = st;
+  if (locked !== true) return rest;
+  delete rest.threadId;
+  return { ...rest, handoff: true };
 }
 /** The boss of a chat by its record. One on Codex that names none is a Claude chat Codex stands in for. */
 export const sessionBoss = (st: Pick<ProviderState, 'provider' | 'boss'>): Boss => (isBoss(st.boss) ? st.boss : st.provider === 'gemini' ? 'gemini' : 'claude');

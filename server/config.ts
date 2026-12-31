@@ -3,7 +3,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
-import { bossName, bossSetting, voiceList } from './names.ts';
+import { bossName, bossSetting } from './names.ts';
 import { loadDotenv } from './dotenv.ts';
 import { defaultRunDir, defaultTerminal } from './platform.ts';
 
@@ -15,12 +15,7 @@ const uid = process.getuid?.() ?? 1000;
 
 const list = (v: string | undefined) => (v || '').split(/\s+/).filter(Boolean);
 
-// Public hostname behind the Cloudflare tunnel (e.g. https://chat.example.com). Passkey
-// sign-in is required there and the passkeys' RP ID is its hostname. Empty = no public access.
-const publicOrigin = (env.SB_PUBLIC_ORIGIN || '').replace(/\/$/, '');
-const pub = publicOrigin ? new URL(publicOrigin) : null;
-
-// What each boss is called on screen, by voice and in the chatting groups. The badges show their initials.
+// What each boss is called on screen and in the chatting groups. The badges show their initials.
 const claudeName = bossName(env.SB_CLAUDE_NAME, 'Claude'), geminiName = bossName(env.SB_GEMINI_NAME, 'Gemini'), codexName = bossName(env.SB_CODEX_NAME, 'Codex');
 if (new Set([claudeName, geminiName, codexName].map((n) => n.toLowerCase())).size < 3) throw new Error('SB_CLAUDE_NAME, SB_GEMINI_NAME and SB_CODEX_NAME must differ');
 
@@ -32,11 +27,6 @@ export const config = {
   defaultBoss: bossSetting('SB_DEFAULT_BOSS', env.SB_DEFAULT_BOSS, 'claude' as const),
   // Which tool runs the small judges (router.ts, progress.ts, filing.ts). Empty = the one their model belongs to, or whichever is installed.
   judgeProvider: bossSetting('SB_JUDGE_PROVIDER', env.SB_JUDGE_PROVIDER, '' as const),
-  // Other spellings speech to text gives those names, separated by commas or spaces ("clod cloud*"). One ending in *
-  // is an ordinary word too, so it counts only with a pause after it. Empty = a short built-in list for the default names.
-  claudeHeard: env.SB_CLAUDE_HEARD || '',
-  geminiHeard: env.SB_GEMINI_HEARD || '',
-  codexHeard: env.SB_CODEX_HEARD || '',
   port: Number(env.SB_PORT || 3040),
   bind: '127.0.0.1',
   home,
@@ -59,10 +49,6 @@ export const config = {
   defaultCwd: env.SB_CWD || home,
   // Extra launch flags for every session (the test instance passes a cheap model).
   claudeArgs: list(env.SB_CLAUDE_ARGS),
-  // The only tools a chat has while it answers the locked phone (launch.ts LOCKED): a Claude --mcp-config file.
-  lockedMcp: env.SB_LOCKED_MCP || path.join(home, '.config/switchboard/locked-mcp.json'),
-  // A text file of routines a locked chat may run with those tools; given to it as text. Empty = none.
-  lockedRoutines: env.SB_LOCKED_ROUTINES || '',
   // Background a new session can start with (see context.ts): `<cmd> list` prints what can be
   // picked, `<cmd> get <id>` prints one pick's text. Run without a shell. Empty = no picker.
   contextCmd: list(env.SB_CONTEXT_CMD),
@@ -89,14 +75,6 @@ export const config = {
   filingSweep: env.SB_FILING_SWEEP !== '0',
   // Groups the robots fill: never offered to the filer. Names separated by '|'.
   filingSkipGroups: (env.SB_FILING_SKIP ?? '').split('|').map((s) => s.trim()).filter(Boolean),
-  // Voice (see voice.ts): a file holding ELEVENLABS_API_KEY=... Set it empty to turn voice off.
-  // Voice also needs a voice to read with: SB_CLAUDE_VOICE_ID, SB_GEMINI_VOICE_ID, SB_CODEX_VOICE_ID (each boss's own; any stands in
-  // for the others), or SB_VOICES, a JSON list [{id, name, note, model, tag, settings}] of voices to offer. No id is built in.
-  voiceKeyFile: env.SB_VOICE_KEY_FILE ?? path.join(home, '.config/switchboard/elevenlabs.env'),
-  claudeVoice: (env.SB_CLAUDE_VOICE_ID || '').trim(),
-  geminiVoice: (env.SB_GEMINI_VOICE_ID || '').trim(),
-  codexVoice: (env.SB_CODEX_VOICE_ID || '').trim(),
-  voices: voiceList(env.SB_VOICES),
   dataDir: env.SB_DATA || path.join(home, '.local/share/switchboard'),
   runDir: env.SB_RUN || defaultRunDir(uid),
   unitPrefix: env.SB_UNIT_PREFIX || 'switchboard-s',
@@ -114,20 +92,9 @@ export const config = {
   // Take over only sessions whose folder starts with this (a test instance sets it to its
   // scratch folder so it can never close the owner's real terminal sessions). Empty = any.
   takeoverScope: env.SB_TAKEOVER_SCOPE || '',
-  publicOrigin,
-  /** Host header the public hostname arrives with (port only when non-default). */
-  publicHost: pub ? pub.host.toLowerCase() : '',
-  rpID: pub ? pub.hostname : '',
-  // The Android app (WebView of this site) signs in with the same passkeys: its package and its
-  // signing key's SHA-256 (keytool's colon form). Empty = no app, no asset links, no extra origin.
-  androidPackage: env.SB_ANDROID_PACKAGE || '',
-  androidCertSha256: (env.SB_ANDROID_CERT_SHA256 || '').trim().toUpperCase(),
-  cookieName: pub?.protocol === 'https:' ? '__Host-sb' : 'sb',
-  // The account label a passkey manager shows next to this site.
-  accountName: env.SB_ACCOUNT_NAME || os.userInfo().username,
-  // Tailnet access. Requests that arrive through `tailscale serve` must carry this owner's
-  // Tailscale login; with no owner set, tailnet requests are refused.
-  tailnetHost: env.SB_TAILNET_HOST || '',
+  // Tailnet access. Requests that arrive through `tailscale serve` must be for this very host (and port, when it is not 443)
+  // and carry this owner's Tailscale login; with no owner set, tailnet requests are refused.
+  tailnetHost: (env.SB_TAILNET_HOST || '').trim().toLowerCase(),
   tailnetPort: Number(env.SB_TAILNET_PORT || 443),
   owner: env.SB_OWNER || '',
   // The tool server a Gemini-run chat's boss tools come from (crew.ts).

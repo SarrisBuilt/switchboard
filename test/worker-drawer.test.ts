@@ -23,7 +23,7 @@ function counter() {
     close(id: string) { const n = (refs.get(id) ?? 0) - 1; assert.ok(n >= 0, `closed ${id} more often than opened`); if (n) refs.set(id, n); else refs.delete(id); },
   };
 }
-const fresh = (): watch.Watcher => ({ sub: null, peek: null, locked: false });
+const fresh = (): watch.Watcher => ({ sub: null, peek: null });
 
 test('the drawer holds its own reference: replacing it, closing it or peeking the open chat never touches the chat', () => {
   const r = counter(), c = fresh();
@@ -39,7 +39,7 @@ test('the drawer holds its own reference: replacing it, closing it or peeking th
   assert.ok(watch.watches(c, 'parent') && !watch.watches(c, 'w2'));
 });
 
-test('moving the open chat, leaving it, locking the phone or going away releases the drawer', () => {
+test('moving the open chat, leaving it or going away releases the drawer', () => {
   const r = counter(), c = fresh();
   watch.setSub(c, 'parent', r); watch.setPeek(c, 'w1', r);
   assert.equal(watch.setSub(c, 'parent', r), null, 'the same chat again keeps the drawer');
@@ -49,11 +49,6 @@ test('moving the open chat, leaving it, locking the phone or going away releases
   watch.setPeek(c, 'w1', r); watch.setSub(c, null, r);
   assert.equal(r.refs.size, 0, 'unsub');
   watch.setSub(c, 'parent', r); watch.setPeek(c, 'w1', r);
-  watch.setLocked(c, true, r);
-  assert.deepEqual(Object.fromEntries(r.refs), { parent: 1 }, 'locking closes the drawer only');
-  assert.equal(watch.setPeek(c, 'w1', r), false, 'and a locked phone opens none');
-  watch.setLocked(c, false, r);
-  assert.equal(watch.setPeek(c, 'w1', r), 'w1');
   watch.dropAll(c, r);
   assert.equal(r.refs.size, 0, 'socket closed');
 });
@@ -154,23 +149,6 @@ test('socket: the chat and its worker in the drawer each get their own live news
   p.ws.close();
   await settle();
   assert.deepEqual(snapshot(), {}, 'a closed socket leaves nothing open');
-});
-
-test('socket: a locked phone opens no worker, and locking closes one that is open', async () => {
-  const p = await page();
-  await p.ask({ t: 'sub', id: P });
-  await p.ask({ t: 'peek', id: W1 });
-  assert.equal((await p.ask({ t: 'lock', on: true })).ok, true);
-  assert.deepEqual(snapshot(), { [P]: 1 });
-  const r = await p.ask({ t: 'peek', id: W1 });
-  assert.equal(r.ok, false);
-  assert.match(r.error, /Unlock your phone/);
-  assert.deepEqual(snapshot(), { [P]: 1 }, 'a refused peek takes nothing');
-  await p.ask({ t: 'lock', on: false });
-  assert.equal((await p.ask({ t: 'peek', id: W1 })).ok, true);
-  p.ws.close();
-  await settle();
-  assert.deepEqual(snapshot(), {});
 });
 
 test('socket: answering, sending and stopping from the drawer reach the worker, never the open chat', async () => {

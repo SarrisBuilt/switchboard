@@ -29,20 +29,5 @@
       "sizes": "any",
       "type": "image/svg+xml"
     }
-  ],
-  "shortcuts": [
-    {
-      "name": "Talk",
-      "short_name": "Talk",
-      "description": "Open the voice chat and start listening",
-      "url": "/talk",
-      "icons": [
-        {
-          "src": "/icon-talk-192.png",
-          "sizes": "192x192",
-          "type": "image/png"
-        }
-      ]
-    }
   ]
 }

@@ -11,7 +11,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { prepareAppFolder, prepareLockedGeminiEnv, writeGate } from './locked-gemini.ts';
+import { prepareAppFolder, prepareIsolatedGeminiEnv, writeGate } from './gemini-isolation.ts';
 import { shq } from './platform.ts';
 import { CODEX_DEFAULT_MODEL, GEMINI_EFFORTS, GEMINI_MODELS, geminiId, type Boss } from './provider-state.ts';
 
@@ -344,8 +344,7 @@ const homeOf = (o: Common) => o.env.HOME || os.homedir();
 
 const JUDGE_APP = 'antigravity-cli-judge', REVIEW_APP = 'antigravity-cli-review';
 async function geminiJudge(o: JudgeOpts): Promise<Answer> {
-  // The locked phone's limits with no tool server at all: nothing is left that it could call.
-  const prep = prepareLockedGeminiEnv({ home: homeOf(o), dataDir: path.join(o.dataDir, 'judge-work'), nodeBin: process.execPath, allowedNames: [], appDataDir: JUDGE_APP });
+  const prep = prepareIsolatedGeminiEnv({ home: homeOf(o), cwd: path.join(o.dataDir, 'judge-work', 'run'), nodeBin: process.execPath, appDataDir: JUDGE_APP });
   prune(homeOf(o), JUDGE_APP);
   return acpTurn(o, { cwd: prep.cwd, appDataDir: prep.appDataDir, model: acpModel(o.model, o.effort, 'gemini-4-neon-low'), append: o.system, prompt: o.prompt, tools: [], mayRun: () => false });
 }

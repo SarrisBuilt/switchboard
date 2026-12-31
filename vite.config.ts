@@ -17,9 +17,9 @@ function buildToken(build: string): Plugin {
   };
 }
 
-// What is in the build without a module of its own to tell: the sign-in page's library (scripts/copy-webauthn.mjs), what the style
-// sheet takes in, and the few lines Vite and Rolldown add to every bundle.
-const UNSEEN = ['@simplewebauthn/browser', '@fontsource-variable/inter', '@fontsource/jetbrains-mono', 'tailwindcss', 'vite', 'rolldown'];
+// What is in the build without a module of its own to tell: what the style sheet takes in, and the few lines Vite and Rolldown add
+// to every bundle.
+const UNSEEN = ['@fontsource-variable/inter', '@fontsource/jetbrains-mono', 'tailwindcss', 'vite', 'rolldown'];
 
 // What the MIT license grants and disclaims, whoever the copyright is of.
 const MIT = `Permission is hereby granted, free of charge, to any person obtaining a copy

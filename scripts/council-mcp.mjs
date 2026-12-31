@@ -2,7 +2,7 @@
 // The council. Three seats, one
 // from each family, answer the same brief alone; the boss of the chat that convened them rules. The same tool under
 // either boss, so SEATS below is the only roster there is. The hub gives it to chats the owner started, never to a
-// worker, a locked phone chat or a chat another program opened (server/crew.ts councilServer).
+// worker or a chat another program opened (server/crew.ts councilServer).
 //
 // A council is a folder: brief.md, job.json, then <seat>.md (its answer) or <seat>.err. Each seat is a detached run of
 // this file (--seat), so the council outlives the chat's own process and its answers stay on record.

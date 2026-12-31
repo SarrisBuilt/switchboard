@@ -1,5 +1,5 @@
-// The files and knowledge guide: what it finds on disk, how the page words it and puts it away, and that none of its paths
-// reach a locked phone, over the real server and in the page's own store and components.
+// The files and knowledge guide: what it finds on disk, how the page words it and puts it away, over the real server and in the
+// page's own store and components.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -119,35 +119,32 @@ test('putting the card away is kept, and a storage that refuses is no fault', ()
   assert.deepEqual([readGuideDismissed(null), writeGuideDismissed(true, null)], [false, false]);
 });
 
-test('the card shows only unlocked, once told, and not put away', () => {
-  for (const phoneLocked of [true, false]) for (const guide of [GUIDE, null]) for (const dismissed of [true, false]) {
-    assert.equal(shouldShowGuideCard({ phoneLocked, guide, dismissed }), !phoneLocked && guide !== null && !dismissed);
+test('the card shows once told, and not put away', () => {
+  for (const guide of [GUIDE, null]) for (const dismissed of [true, false]) {
+    assert.equal(shouldShowGuideCard({ guide, dismissed }), guide !== null && !dismissed);
   }
   assert.deepEqual(['active', 'staged', 'bundled', 'custom_resolver', 'missing'].map(guideStatusLabel), ['Active', 'Written, not active', 'Bundled default', 'Custom resolver', 'Not created yet']);
 });
 
-test('a guide that arrives after the lock changes nothing', () => {
-  const locked = { phoneLocked: true, guide: null, defaultCwd: '' }, open = { phoneLocked: false, guide: null, defaultCwd: '/before' };
-  assert.equal(applyGuideMessage(locked, { guide: GUIDE, defaultCwd: '/work' }), null);
-  assert.deepEqual(applyGuideMessage(open, { guide: GUIDE, defaultCwd: '/work' }), { guide: GUIDE, defaultCwd: '/work' });
-  assert.deepEqual(applyGuideMessage(open, { guide: GUIDE }), { guide: GUIDE, defaultCwd: '/before' });
-  assert.deepEqual(applyGuideMessage({ ...open, guide: GUIDE }, { defaultCwd: 7 }), { guide: null, defaultCwd: '/before' });
+test('a guide message brings the guide, and a folder when it names one', () => {
+  assert.deepEqual(applyGuideMessage({ defaultCwd: '/before' }, { guide: GUIDE, defaultCwd: '/work' }), { guide: GUIDE, defaultCwd: '/work' });
+  assert.deepEqual(applyGuideMessage({ defaultCwd: '/before' }, { guide: GUIDE }), { guide: GUIDE, defaultCwd: '/before' });
+  assert.deepEqual(applyGuideMessage({ defaultCwd: '/before' }, { defaultCwd: 7 }), { guide: null, defaultCwd: '/before' });
 });
 
 // ---------- over the real server ----------
 const port = await new Promise<number>((done) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as net.AddressInfo).port; s.close(() => done(p)); }); });
-const PUB = 'chat.example.com', hub = path.join(dir, 'hub'), transcripts = path.join(hub, 'claude-home'), sheet = path.join(hub, 'rules.md'), resolver = path.join(hub, 'pick.mjs');
+const hub = path.join(dir, 'hub'), transcripts = path.join(hub, 'claude-home'), sheet = path.join(hub, 'rules.md'), resolver = path.join(hub, 'pick.mjs');
 // The standing rules are HOME's. SB_CLAUDE_DIR moves only the transcripts: a CLAUDE.md there is nobody's rules.
 const rules = path.join(hub, '.claude/CLAUDE.md'), constitution = path.join(hub, 'real/constitution.md'), decoy = path.join(hub, 'decoy/constitution.md');
 for (const [file, text] of [[rules, `Mine.\n@${constitution}\n`], [constitution, 'real'], [path.join(transcripts, 'CLAUDE.md'), `Not mine.\n@${decoy}\n`], [decoy, 'decoy']]) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); }
 // Set before the server modules load: they read the environment once.
 Object.assign(process.env, { SB_DATA: hub, SB_RUN: path.join(hub, 'run'), SB_PORT: String(port), SB_ROUTER_CMD: '', SB_CONTEXT_CMD: '', SB_CLAUDE_DIR: transcripts, SB_CWD: hub, SB_POLICY_RESOLVER: resolver,
-  SB_PUBLIC_ORIGIN: `https://${PUB}`, SB_GEMINI_RULES: sheet, SB_GEMINI_BIN: path.join(hub, 'no-agy'), HOME: hub, SB_SWEAR_FILE: path.join(hub, 'swear') });
+  SB_GEMINI_RULES: sheet, SB_GEMINI_BIN: path.join(hub, 'no-agy'), HOME: hub, SB_SWEAR_FILE: path.join(hub, 'swear') });
 const { startServer } = await import('../server/http.ts');
 const { Catalog } = await import('../server/catalog.ts');
 const { Ownership } = await import('../server/ownership.ts');
 const { config } = await import('../server/config.ts');
-const auth = await import('../server/auth.ts');
 const { renderGeminiRules } = await import('../server/gemini-rules.ts');
 
 const registry = Object.assign(new EventEmitter(), { rows: [], forSession: () => [], holders: () => [] }) as any;
@@ -159,23 +156,19 @@ if (!server.listening) await once(server, 'listening');
 const sockets: WebSocket[] = [];
 after(async () => { for (const ws of sockets) ws.terminate(); await server.shutdown(200); });
 
-const signIn = () => {
-  const code = createHash('sha256').update(new URL(auth.createPairing().url).searchParams.get('pair')!).digest('hex');
-  return `${config.cookieName}=${auth.storePairing(code, { id: randomUUID(), publicKey: new Uint8Array([1]), counter: 0 }, 'Phone', { ip: 't', ua: 't' })}`;
-};
-/** A page's socket; every message it hears, as the text that came. `cookie`: a phone, signed in over the public hostname. */
-async function page(query = '', cookie?: string) {
-  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws${query}`, cookie ? { origin: `https://${PUB}`, headers: { host: PUB, cookie } } : { origin: `http://127.0.0.1:${port}` });
+/** A page's socket; every message it hears. */
+async function page() {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { origin: `http://127.0.0.1:${port}` });
   sockets.push(ws);
-  const heard: string[] = [], waits = new Map<number, (m: any) => void>(); let rid = 0;
+  const heard: any[] = [], waits = new Map<number, (m: any) => void>(); let rid = 0;
   const hello = new Promise<any>((done) => ws.on('message', (d) => {
     const m = JSON.parse(String(d));
     if (m.t === 'res') { waits.get(m.rid)?.(m); return; }
-    heard.push(String(d)); if (m.t === 'hello') done(m);
+    heard.push(m); if (m.t === 'hello') done(m);
   }));
   await once(ws, 'open');
   const ask = (m: object) => new Promise<any>((done) => { const r = ++rid; waits.set(r, done); ws.send(JSON.stringify({ ...m, rid: r })); });
-  return { hello: await hello, heard, ask, guides: () => heard.map((s) => JSON.parse(s)).filter((m) => m.t === 'guide') };
+  return { hello: await hello, heard, ask, guides: () => heard.filter((m) => m.t === 'guide') };
 }
 
 test('the guide names the standing rules the Gemini sheet is made from, not a CLAUDE.md under SB_CLAUDE_DIR', async () => {
@@ -186,33 +179,18 @@ test('the guide names the standing rules the Gemini sheet is made from, not a CL
   assert.ok(!text.includes('Not mine.') && !JSON.stringify(guide).includes(transcripts) && !JSON.stringify(guide).includes(decoy));
 });
 
-test('a locked phone hears no path of this computer; the unlock brings the guide, and a refresh reaches only unlocked pages', async () => {
-  const cookie = signIn(), desk = await page(), phone = await page('?locked=1', cookie), beside = await page('', cookie);
-  assert.deepEqual([desk.hello.defaultCwd, desk.hello.guide.claudeMd, desk.hello.guide.geminiRules, desk.hello.guide.modelPolicy],
+test('hello brings the guide, and a refresh of the sheet a new one to every page; one that failed says nothing', async () => {
+  const desk = await page(), beside = await page();
+  for (const p of [desk, beside]) assert.deepEqual([p.hello.defaultCwd, p.hello.guide.claudeMd, p.hello.guide.geminiRules, p.hello.guide.modelPolicy],
     [hub, { path: rules, status: 'active' }, { path: sheet, status: 'missing' }, { path: null, status: 'missing', resolver }]);
-  const secrets = [dir, rules, transcripts, sheet, resolver, 'claude-home', 'rules.md', 'pick.mjs', path.resolve(import.meta.dirname, '..'), os.userInfo().homedir];
-  const clean = (p: typeof phone) => { for (const s of secrets) for (const said of p.heard) assert.ok(!said.includes(s), `${s} in ${JSON.parse(said).t}`); };
-  for (const p of [phone, beside]) { assert.deepEqual([p.hello.locked, p.hello.guide, p.hello.defaultCwd], [true, null, '']); clean(p); }
-
-  // The desk refreshes the sheet: its own guide says so at once, and the locked phone hears nothing of it.
   assert.equal((await desk.ask({ t: 'healthRefreshRules' })).ok, true);
-  await phone.ask({ t: 'ping' }); await beside.ask({ t: 'ping' }); // answered behind whatever was sent
-  assert.deepEqual(desk.guides().map((m) => [m.guide.geminiRules, m.defaultCwd]), [[{ path: sheet, status: 'active' }, hub]]);
-  for (const p of [phone, beside]) { assert.deepEqual(p.guides(), []); clean(p); }
+  await beside.ask({ t: 'ping' }); // answered behind whatever was sent
+  for (const p of [desk, beside]) assert.deepEqual(p.guides().map((m) => [m.guide.geminiRules, m.defaultCwd]), [[{ path: sheet, status: 'active' }, hub]]);
   refuse = true;
   assert.equal((await desk.ask({ t: 'healthRefreshRules' })).ok, false);
-  assert.equal(desk.guides().length, 1, 'one that failed says nothing new');
+  assert.equal(desk.guides().length, 1);
   refuse = false;
-
-  await phone.ask({ t: 'lock', on: false }); await beside.ask({ t: 'ping' });
-  const now = { t: 'guide', guide: desk.guides()[0].guide, defaultCwd: hub };
-  assert.deepEqual([phone.guides(), beside.guides()], [[now], [now]]);
-
-  await phone.ask({ t: 'lock', on: true });
-  await desk.ask({ t: 'healthRefreshRules' }); await phone.ask({ t: 'ping' });
-  assert.equal(phone.guides().length, 1, 'locked again');
-  const back = (await page('', cookie)).hello;
-  assert.deepEqual([back.locked, back.guide, back.defaultCwd], [true, null, '']);
+  assert.deepEqual((await page()).hello.guide, desk.guides()[0].guide);
 });
 
 // ---------- the page itself ----------
@@ -230,7 +208,7 @@ registerHooks({
   },
 });
 
-test('in the page: the card is put away and brought back, a lock takes it and an open panel, and a late guide is not taken', async (t) => {
+test('in the page: the card is put away and brought back, follows what the server says, and its rules open beside the panel', async (t) => {
   const g = globalThis as any, doc: any = { addEventListener() {}, removeEventListener() {}, visibilityState: 'visible', hasFocus: () => true };
   class Line { static OPEN = 1; static CONNECTING = 0; static last: Line; readyState = 1; onmessage?: (e: any) => void; constructor() { Line.last = this; } send() {} close() {} hear(m: object) { this.onmessage?.({ data: JSON.stringify(m) }); } }
   const kept = new Map<string, string>(), before = { interval: setInterval, timeout: setTimeout };
@@ -252,17 +230,15 @@ test('in the page: the card is put away and brought back, a lock takes it and an
   const press = async (root: MiniElement, words: string) => { click(button(root, words)!); await settle(); };
   const dialogs = (root: MiniElement) => all(root).filter((e) => e.tagName === 'DIALOG').map((e) => e.getAttribute('aria-label'));
   const hello = (more: object) => { S.connect(); Line.last.hear({ t: 'hello', sessions: [], groups: [], rate: null, router: false, boss: 'claude', ...more }); };
-  const told = { t: 'guide', guide: GUIDE, defaultCwd: '/work' }, state = () => [S.get().phoneLocked, S.get().guide, S.get().defaultCwd];
-  let shut = 0;
+  const told = { t: 'guide', guide: GUIDE, defaultCwd: '/work' }, state = () => [S.get().guide, S.get().defaultCwd];
 
-  assert.deepEqual(state(), [false, null, ''], 'before it is told');
-  hello({ locked: true, guide: GUIDE, defaultCwd: '/work' });
+  assert.deepEqual(state(), [null, ''], 'before it is told');
+  hello({});
   roots[0].render(h(GuideCard)); roots[2].render(h(Sidebar, { searchRef: { current: null } })); await settle();
-  assert.deepEqual(state(), [true, null, ''], 'a hello that says too much');
-  assert.deepEqual([card.textContent, button(side, 'Guide')], ['', undefined]);
+  assert.deepEqual([...state(), card.textContent, !!button(side, 'Guide')], [null, '', '', true], 'an older hub tells of none');
 
-  Line.last.hear({ t: 'lock', on: false, voiceUntil: null }); Line.last.hear(told); await settle();
-  assert.deepEqual(state(), [false, GUIDE, '/work']);
+  Line.last.hear(told); await settle();
+  assert.deepEqual(state(), [GUIDE, '/work']);
   for (const s of ['Files & knowledge', GUIDE.claudeMd.path, GUIDE.geminiRules.path, GUIDE.constitution.path, GUIDE.modelPolicy.path!, GUIDE.dataDir.path, 'does not import it yet']) assert.ok(card.textContent.includes(s), s);
   await press(card, 'Hide');
   assert.deepEqual([card.textContent, kept.get(GUIDE_DISMISSED_KEY)], ['Show files & knowledge guide', '1']);
@@ -283,20 +259,12 @@ test('in the page: the card is put away and brought back, a lock takes it and an
   assert.deepEqual(dialogs(card), ['Codex rules']);
   await press(card, 'Gemini'); assert.deepEqual(dialogs(card), ['Gemini rules'], 'and the other one from there');
   assert.deepEqual(asked.filter((u) => u.startsWith('/api/rules')), ['/api/rules/preview?boss=codex', '/api/rules/preview']);
-  Line.last.hear({ t: 'lock', on: true, voiceUntil: null }); Line.last.hear({ t: 'lock', on: false, voiceUntil: null }); Line.last.hear(told); await settle();
+  roots[0].render(null); await settle(); roots[0].render(h(GuideCard)); Line.last.hear(told); await settle();
 
-  // The rules open beside the panel, never in it, and a lock takes everything.
+  // The rules open beside the panel, never in it.
   await press(side, 'Guide'); assert.deepEqual(dialogs(side), ['Files & knowledge']);
-  roots[1].render(h(Fragment, null, h(GuideModal, { onClose: () => { shut++; } }))); await settle();
+  roots[1].render(h(Fragment, null, h(GuideModal, { onClose() {} }))); await settle();
   await press(panel, 'Inspect / Refresh Gemini rules'); await press(card, 'Inspect / Refresh Gemini rules');
   assert.deepEqual([dialogs(panel), dialogs(card)], [['Files & knowledge', 'Gemini rules'], ['Gemini rules']]);
   assert.ok(all(panel).filter((e) => e.tagName === 'DIALOG').every((d) => !all(d).some((e) => e.tagName === 'DIALOG')));
-  Line.last.hear({ t: 'lock', on: true, voiceUntil: null }); await settle();
-  assert.deepEqual([state(), dialogs(side), dialogs(panel), card.textContent, button(side, 'Guide')], [[true, null, ''], [], [], '', undefined]);
-  assert.ok(shut > 0);
-  Line.last.hear(told); await settle();
-  assert.deepEqual([state(), card.textContent], [[true, null, ''], ''], 'one that was on its way');
-
-  Line.last.hear({ t: 'lock', on: false, voiceUntil: null }); Line.last.hear(told); await settle();
-  assert.deepEqual([state(), dialogs(side), dialogs(card)], [[false, GUIDE, '/work'], [], []], 'and no panel comes back by itself');
 });

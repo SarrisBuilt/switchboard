@@ -2,7 +2,7 @@
 // what still has to be delivered, what is at work, and each part's own state.
 import { useState, type ReactNode } from 'react';
 import { useStore, openSession, retryHealthEffect, cancelWorkerRetry, dismissHealthCrash, refreshHealthRules, type DeliveryIssue, type HealthProblem, type HealthState, type SheetBoss } from './store';
-import { Modal, ago, useNow, useShutOnLock } from './ui';
+import { Modal, ago, useNow } from './ui';
 import { RulesModal } from './RulesModal';
 import { stripSummary, subsystemName, dueIn } from './health-view';
 
@@ -71,9 +71,7 @@ export function ProblemCard({ p, now = 0, inspect, onOpened }: { p: HealthProble
 export function HealthPanel({ onClose }: { onClose: () => void }) {
   const health = useStore((s) => s.health);
   const [rulesOpen, setRulesOpen] = useState<SheetBoss | null>(null);
-  const shut = useShutOnLock(onClose);
   const now = useNow(5000); // "in 20s" counts down while the panel sits open
-  if (shut) return null;
   const inspect = (b: SheetBoss) => <Action onClick={() => setRulesOpen(b)}>Inspect</Action>;
   if (!health) return <Modal title="System health" onClose={onClose}><p className="text-xs text-mute">No reading right now.</p></Modal>;
   const { active, outbox } = health;

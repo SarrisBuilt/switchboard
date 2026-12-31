@@ -118,18 +118,14 @@ test('a queued message that is not the owner\'s (isMeta) leaves the question ope
   fs.rmSync(dir, { recursive: true });
 });
 
-const PUB = 'chat.example.com';
 test('POST /api/sessions/<id>/answer', async (t) => {
   const port = await new Promise<number>((done) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as net.AddressInfo).port; s.close(() => done(p)); }); });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-answer-'));
   // Set before the server modules load: they read the environment once.
-  Object.assign(process.env, { SB_DATA: dir, SB_PORT: String(port), SB_CLAUDE_DIR: path.join(dir, 'claude'), SB_ROUTER_CMD: '', SB_PUBLIC_ORIGIN: `https://${PUB}`, SB_TAILNET_HOST: '' });
+  Object.assign(process.env, { SB_DATA: dir, SB_PORT: String(port), SB_CLAUDE_DIR: path.join(dir, 'claude'), SB_ROUTER_CMD: '', SB_TAILNET_HOST: '' });
   const { startServer } = await import('../server/http.ts');
   const { Ownership } = await import('../server/ownership.ts');
-  const { AmbiguousError } = await import('../server/engine.ts');
-  const { authDb } = await import('../server/db.ts');
-  const auth = await import('../server/auth.ts');
-  const { config } = await import('../server/config.ts');
+  const { AmbiguousError, UserError } = await import('../server/engine.ts');
   const id = randomUUID(), file = path.join(dir, 'provider', `${id}.jsonl`), sent: string[] = [];
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const say = (type: string, text: string, uuid: string = randomUUID()) => { fs.appendFileSync(file, JSON.stringify({ type, uuid, timestamp: '2026-12-26T12:00:00Z', message: { content: [{ type: 'text', text }] } }) + '\n'); return uuid; };
@@ -150,30 +146,17 @@ test('POST /api/sessions/<id>/answer', async (t) => {
   await new Promise<void>((done) => (server.listening ? done() : server.once('listening', () => done())));
   t.after(() => { server.closeAllConnections(); server.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
-  type Who = { sid?: string; origin?: string; q?: string; cookie?: string };
-  const tap = (body: object, { sid = id, origin, q = '', cookie }: Who = {}) => new Promise<[number, any]>((done, fail) => {
-    const host = cookie ? PUB : `127.0.0.1:${port}`;
-    const r = http.request({ port, host: '127.0.0.1', method: 'POST', path: `/api/sessions/${sid}/answer${q}`, headers: { Host: host, Origin: origin ?? (cookie ? `https://${PUB}` : `http://${host}`), 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) } },
+  const tap = (body: object, { sid = id, origin = `http://127.0.0.1:${port}` }: { sid?: string; origin?: string } = {}) => new Promise<[number, any]>((done, fail) => {
+    const r = http.request({ port, host: '127.0.0.1', method: 'POST', path: `/api/sessions/${sid}/answer`, headers: { Origin: origin, 'Content-Type': 'application/json' } },
       (res) => { let s = ''; res.on('data', (b) => { s += b; }); res.on('end', () => done([res.statusCode!, JSON.parse(s)])); });
     r.on('error', fail); r.end(JSON.stringify(body));
   });
-  /** A signed-in phone, and its page's say on whether it is locked. */
-  let n = 0;
-  const phone = async () => {
-    const hash = String(++n).repeat(64);
-    authDb.addPairing(hash, Date.now() + 60_000);
-    const cookie = `${config.cookieName}=${auth.storePairing(hash, { id: `phone${n}`, publicKey: new Uint8Array([1, 2, 3]), counter: 0 }, 'Phone', { ip: 'test', ua: 'test' })}`;
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { origin: `https://${PUB}`, headers: { host: PUB, cookie } });
-    await new Promise((done, fail) => { ws.once('open', done); ws.once('error', fail); });
-    t.after(() => ws.close());
-    return { cookie, lock: (on: boolean) => command(ws, { t: 'lock', on }) };
-  };
   const command = (ws: WebSocket, m: object) => new Promise<any>((done) => { const rid = Math.random(); ws.on('message', (d) => { const r = JSON.parse(String(d)); if (r.t === 'res' && r.rid === rid) done(r); }); ws.send(JSON.stringify({ ...m, rid })); });
   /** Holds the chat's gate until a tap waits at it, then `meanwhile`, then lets go; the tap's answer. */
-  const whileWaiting = async (body: object, who: Who, meanwhile: () => unknown) => {
+  const whileWaiting = async (body: object, meanwhile: () => unknown) => {
     let letGo = () => {};
     const held = gate.exclusive(id, () => new Promise<void>((r) => { letGo = r; })), was = queued;
-    const got = tap(body, who);
+    const got = tap(body);
     for (const end = Date.now() + 5000; queued === was;) { if (Date.now() > end) throw new Error('it never came to the gate'); await new Promise((r) => setTimeout(r, 5)); }
     await meanwhile(); letGo(); await held;
     return got;
@@ -183,11 +166,10 @@ test('POST /api/sessions/<id>/answer', async (t) => {
   const ANSWERED = [409, { ok: false, alreadyAnswered: true, text: 'That question was already answered.' }];
   const nothing = async (what: string, go: () => Promise<void>) => t.test(what, async () => { const was = sent.length; await go(); assert.equal(sent.length, was, 'nothing was delivered'); });
 
-  await nothing('refuses what is no answer, a page of another origin, a locked phone and a chat that is not there', async () => {
+  await nothing('refuses what is no answer, a page of another origin and a chat that is not there', async () => {
     const ref = say('assistant', YES_NO), uuid = randomUUID();
     for (const bad of [{ letter: 'A', uuid }, { ref: 'x', letter: 'A', uuid }, { ref, letter: 'I', uuid }, { ref, letter: ['A'], uuid }, { ref, letter: 'A' }]) assert.equal((await tap(bad))[0], 400);
     assert.equal((await tap(A(ref), { origin: 'http://evil.test' }))[0], 403);
-    assert.equal((await tap(A(ref), { q: '?locked=1' }))[0], 403);
     assert.deepEqual(await tap({ ref, letter: 'C', uuid }), [400, { ok: false, text: 'C is not one of the options.' }]);
     assert.deepEqual(await tap(A(ref), { sid: randomUUID() }), [400, { ok: false, text: 'That chat is gone.' }]);
   });
@@ -203,45 +185,37 @@ test('POST /api/sessions/<id>/answer', async (t) => {
   });
   await nothing('their typed reply arrives while it waits at the gate', async () => {
     const ref = say('assistant', YES_NO);
-    assert.deepEqual(await whileWaiting(A(ref), {}, () => say('user', 'B, but later')), ANSWERED);
+    assert.deepEqual(await whileWaiting(A(ref), () => say('user', 'B, but later')), ANSWERED);
     assert.equal(record()[`${id}:${ref}`], undefined, 'and it is not on record as sent');
   });
   await nothing('a newer question arrives while it waits at the gate, or while the chat\'s process starts', async () => {
-    assert.deepEqual(await whileWaiting(A(say('assistant', YES_NO)), {}, () => say('assistant', YES_NO)), ANSWERED);
+    assert.deepEqual(await whileWaiting(A(say('assistant', YES_NO)), () => say('assistant', YES_NO)), ANSWERED);
     starting = async () => { say('assistant', YES_NO); };
     assert.deepEqual(await tap(A(say('assistant', YES_NO))), ANSWERED);
     starting = async () => {};
   });
   await nothing('a message just sent, not in the transcript yet: the chat is at work', async () => {
-    const got = await whileWaiting(A(say('assistant', YES_NO)), {}, () => runtimes.set(id, { turn: null, inFlight: 0, userCids: new Set(['x']), conn: {}, pending: new Map(), bgTasks: [] }));
+    const got = await whileWaiting(A(say('assistant', YES_NO)), () => runtimes.set(id, { turn: null, inFlight: 0, userCids: new Set(['x']), conn: {}, pending: new Map(), bgTasks: [] }));
     runtimes.clear();
     assert.deepEqual(got, [400, { ok: false, text: 'That chat is working right now. Try again when it stops.' }]);
   });
-  await nothing('the phone locks while it waits at the gate, or while the process starts; unlocked, the same tap goes', async () => {
-    const p = await phone(), ref = say('assistant', YES_NO), body = A(ref);
-    await p.lock(true); assert.equal((await tap(body, p))[0], 403);
-    await p.lock(false);
-    assert.deepEqual(await whileWaiting(body, p, () => p.lock(true)), [403, { ok: false, text: 'Unlock your phone to change that.' }]);
-    await p.lock(false);
-    starting = async () => { await p.lock(true); };
-    assert.equal((await tap(body, p))[0], 403);
+  await nothing('a tap that failed before it went is on record as nothing, and goes when tapped again', async () => {
+    const ref = say('assistant', YES_NO), body = A(ref);
+    starting = async () => { throw new UserError('It did not start.'); };
+    assert.deepEqual(await tap(body), [400, { ok: false, text: 'It did not start.' }]);
     starting = async () => {};
     assert.equal(record()[`${id}:${ref}`], undefined);
-    await p.lock(false);
-    assert.deepEqual(await tap(body, p), [200, { ok: true, text: 'Sent A to Chat.' }]);
+    assert.deepEqual(await tap(body), [200, { ok: true, text: 'Sent A to Chat.' }]);
     assert.equal(sent.pop(), 'A');
   });
-  await nothing('the device is signed out while it waits at the gate, or while another answer goes out', async () => {
-    const p = await phone(), q = await phone(), ref = say('assistant', YES_NO);
-    await p.lock(false); await q.lock(false);
-    assert.deepEqual(await whileWaiting(A(ref), p, () => auth.signOut(p.cookie)), [401, { ok: false, text: 'Sign in first' }]);
+  await nothing('taps in one chat go one at a time: the second waits for the first, whatever it answers', async () => {
     let letGo = () => {}, holding = () => {};
-    const has = new Promise<void>((r) => { holding = r; });
-    const other = oneAtATime(id, () => new Promise<void>((r) => { letGo = r; holding(); }));
+    const has = new Promise<void>((r) => { holding = r; }), other = oneAtATime(id, () => new Promise<void>((r) => { letGo = r; holding(); }));
     await has;
-    const got = tap(A(ref), q);
-    await new Promise((r) => setTimeout(r, 100)); auth.signOut(q.cookie); letGo(); await other;
-    assert.deepEqual(await got, [401, { ok: false, text: 'Sign in first' }]);
+    const got = tap(A(say('assistant', YES_NO))), first = await Promise.race([got, new Promise((r) => setTimeout(r, 100, 'waits'))]);
+    say('user', 'Both, later'); letGo(); await other;
+    assert.equal(first, 'waits');
+    assert.equal((await got)[0], 409);
   });
   await t.test('one that may have arrived is never sent again', async () => {
     const ref = say('assistant', YES_NO), body = A(ref), was = sent.length;

@@ -11,7 +11,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-filing-'));
 process.env.SB_DATA = dir;
 process.env.SB_FILING_SKIP = 'Alerts';
 const { chatOf, promptFor, parseDecision, due, place, fileable, vague, sweep, bossOf } = await import('../server/filing.ts');
-const { prefs, groups, undo, mutate, meta, voiceGroup, voiceGroupId, voiceGroupIdsFor } = await import('../server/db.ts');
+const { prefs, groups, undo, mutate, meta, chatGroup, chatGroupId, chatGroupIdsFor } = await import('../server/db.ts');
 const { EventEmitter } = await import('node:events');
 after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
@@ -19,13 +19,12 @@ const user = (text: string) => ({ key: text, k: 'user' as const, at: 0, text });
 const reply = (text: string) => ({ key: text, k: 'text' as const, at: 0, text });
 const envelope = (result: string, is_error = false) => JSON.stringify({ result, is_error });
 
-test('the reader sees the owner\'s first messages without the voice note, and the start of the first reply', () => {
-  const c = chatOf([user('Turn the lights pink.\n\n(Sent by voice. The first lines of your reply are read aloud.)'), reply('Done, pink.'), user('brighter'), user('more'), user('even more')], 'Lights', null);
+test('the reader sees the owner\'s first messages, and the start of the first reply', () => {
+  const c = chatOf([user('Turn the lights pink.\n'), reply('Done, pink.'), user('brighter'), user('more'), user('even more')], 'Lights', null);
   assert.deepEqual(c.asks, ['Turn the lights pink.', 'brighter', 'more']);
   assert.equal(c.reply, 'Done, pink.');
   const p = promptFor(c, [{ name: 'Acme', examples: ['Acme ads'] }, { name: 'Personal', examples: [] }]);
   assert.ok(p.includes('- Acme\n    e.g. Acme ads') && p.includes('- Personal (no chats yet)'));
-  assert.ok(!p.includes('Sent by voice'));
   assert.ok(p.trimEnd().endsWith('[END OF CHAT]'));
 });
 
@@ -48,11 +47,11 @@ test('vague titles only', () => {
 
 const now = 10_000_000;
 const base = { archived: false, automation: false, hasTranscript: true, nPrompts: 1, lastAsstAt: now - 1000, status: 'idle' as const, firstAt: now - 5000, groupId: null, branchOf: null };
-const o = { from: now - 60_000, voiceId: 'voice', now };
+const o = { from: now - 60_000, chatId: 'chatting', now };
 
 test('which chats are read', () => {
   assert.ok(due(base, undefined, undefined, o), 'new, ungrouped, first reply in');
-  assert.ok(due({ ...base, groupId: 'voice' }, undefined, undefined, o), 'in the voice group');
+  assert.ok(due({ ...base, groupId: 'chatting' }, undefined, undefined, o), 'in the chatting group');
   assert.ok(!due({ ...base, groupId: 'acme' }, undefined, undefined, o), 'already in another group');
   assert.ok(!due(base, { group_by: 'owner' }, undefined, o), 'placed by hand');
   assert.ok(!due({ ...base, firstAt: o.from - 1 }, undefined, undefined, o), 'from before the rollout');
@@ -79,7 +78,7 @@ test('which chats are read', () => {
 test('a decision is applied, never over the owner\'s own move or rename, and undo puts it back', () => {
   groups.insert('g-acme', 'Acme');
   groups.insert('g-alerts', 'Alerts');
-  groups.insert('voice', 'Chatting with Claude');
+  groups.insert('chatting', 'Chatting with Claude');
   assert.deepEqual(fileable().map((g) => g.name).sort(), ['Acme', 'Chatting with Claude'], 'robot groups are not offered');
 
   // Filed, and its vague title replaced.
@@ -91,15 +90,15 @@ test('a decision is applied, never over the owner\'s own move or rename, and und
   assert.equal(prefs.get('a')?.group_by, 'filer');
 
   // A good title stays.
-  prefs.set('b', { group_id: 'voice' });
+  prefs.set('b', { group_id: 'chatting' });
   assert.equal(place('b', prefs.get('b'), { group: 'Acme', title: 'Other' }, 'Acme pricing page copy').name, null);
 
   // They moved it while it was read: nothing changes.
   prefs.set('c', { group_id: null });
   const before = prefs.get('c');
-  mutate('Moved', [['prefs', 'c', ['group_id', 'group_by']]], () => prefs.set('c', { group_id: 'voice', group_by: 'owner' }));
+  mutate('Moved', [['prefs', 'c', ['group_id', 'group_by']]], () => prefs.set('c', { group_id: 'chatting', group_by: 'owner' }));
   assert.equal(place('c', before, { group: 'Acme', title: null }, 't').outcome, 'skipped');
-  assert.equal(prefs.get('c')?.group_id, 'voice');
+  assert.equal(prefs.get('c')?.group_id, 'chatting');
 
   // They renamed it while it was read: nothing changes.
   prefs.set('d', { group_id: null });
@@ -108,9 +107,9 @@ test('a decision is applied, never over the owner\'s own move or rename, and und
   assert.equal(place('d', beforeD, { group: 'Acme', title: null }, 't').outcome, 'skipped');
 
   // "none" leaves it where it is; a group that went meanwhile is a failed reading.
-  prefs.set('e', { group_id: 'voice' });
+  prefs.set('e', { group_id: 'chatting' });
   assert.equal(place('e', prefs.get('e'), { group: 'none', title: null }, 'Kitchen lights').outcome, 'kept');
-  assert.equal(prefs.get('e')?.group_id, 'voice');
+  assert.equal(prefs.get('e')?.group_id, 'chatting');
   assert.equal(place('e', prefs.get('e'), { group: 'Gone', title: null }, 't').outcome, 'failed');
 
   // A chat with no prefs row yet (started in a terminal) is filed too.
@@ -127,18 +126,18 @@ test('a decision is applied, never over the owner\'s own move or rename, and und
 });
 
 test("chats in either chatting group are read; other groups are not", () => {
-  const both = { from: now - 60_000, voiceIds: ['claude-voice', 'gemini-voice'], now };
-  assert.ok(due({ ...base, groupId: 'claude-voice' }, undefined, undefined, both), "in Claude's");
-  assert.ok(due({ ...base, groupId: 'gemini-voice' }, undefined, undefined, both), "in Gemini's");
+  const both = { from: now - 60_000, chatIds: ['claude-chatting', 'gemini-chatting'], now };
+  assert.ok(due({ ...base, groupId: 'claude-chatting' }, undefined, undefined, both), "in Claude's");
+  assert.ok(due({ ...base, groupId: 'gemini-chatting' }, undefined, undefined, both), "in Gemini's");
   assert.ok(!due({ ...base, groupId: 'acme' }, undefined, undefined, both), 'in another group');
   assert.ok(due(base, undefined, undefined, both), 'in no group');
-  assert.ok(!due({ ...base, groupId: 'gemini-voice' }, undefined, undefined, o), 'only voiceId given: just that one');
+  assert.ok(!due({ ...base, groupId: 'gemini-chatting' }, undefined, undefined, o), 'only chatId given: just that one');
 });
 
 test("a chat is only offered its own boss's chatting group, even after a rename", () => {
-  // Runs after the test above that made "Chatting with Claude" (id "voice"); binding it by id follows a rename.
-  const claude = voiceGroup('claude').id;
-  const gemini = voiceGroup('gemini').id;
+  // Runs after the test above that made "Chatting with Claude" (id "chatting"); binding it by id follows a rename.
+  const claude = chatGroup('claude').id;
+  const gemini = chatGroup('gemini').id;
   const names = (p?: 'claude' | 'codex' | 'gemini') => fileable(p).map((g) => g.id);
   assert.ok(names('gemini').includes(gemini) && !names('gemini').includes(claude), 'Gemini: its own, not Claude\'s');
   for (const p of ['claude', 'codex'] as const) assert.ok(names(p).includes(claude) && !names(p).includes(gemini), `${p}: Claude's, not Gemini's`);
@@ -159,12 +158,12 @@ test("a chat is only offered its own boss's chatting group, even after a rename"
 });
 
 test("a quick Gemini chat still has Chatting with Gemini to go to after it was deleted", () => {
-  const gone = voiceGroupId('gemini')!;
+  const gone = chatGroupId('gemini')!;
   groups.update(gone, { deleted: 1 });
-  assert.equal(voiceGroupId('gemini'), null);
+  assert.equal(chatGroupId('gemini'), null);
   assert.ok(!fileable('gemini').some((g) => g.name === 'Chatting with Gemini'), 'gone until made again');
 
-  const back = voiceGroup('gemini'); // what filing does before it lists the options
+  const back = chatGroup('gemini'); // what filing does before it lists the options
   assert.equal(back.made, true);
   const offered = fileable('gemini').map((g) => g.name);
   assert.ok(offered.includes('Chatting with Gemini'));
@@ -179,18 +178,18 @@ test("a quick Gemini chat still has Chatting with Gemini to go to after it was d
 
 for (const renamed of [false, true]) {
   test(`a Gemini group deleted, made again, then restored by undo is still Gemini's${renamed ? ' (renamed first)' : ''}`, () => {
-    const old = voiceGroup('gemini').id;
+    const old = chatGroup('gemini').id;
     if (renamed) groups.update(old, { name: 'Gemini talk' });
     const oldName = renamed ? 'Gemini talk' : 'Chatting with Gemini';
     const token = mutate('Deleted', [['groups', old, ['deleted']]], () => groups.update(old, { deleted: 1 }));
-    const fresh = voiceGroup('gemini');
+    const fresh = chatGroup('gemini');
     assert.equal(fresh.made, true);
     assert.ok(undo(token).ok);
     assert.ok(groups.all().some((g) => g.id === old), 'the old one is back');
 
     const forClaude = fileable('claude').map((g) => g.id);
     assert.ok(!forClaude.includes(old) && !forClaude.includes(fresh.id), 'neither Gemini group is offered to Claude');
-    assert.ok(forClaude.includes(voiceGroupId('claude')!), "Claude's own is");
+    assert.ok(forClaude.includes(chatGroupId('claude')!), "Claude's own is");
     prefs.set('undo-c', { group_id: null });
     assert.equal(place('undo-c', prefs.get('undo-c'), { group: oldName, title: null }, 't', 'claude').outcome, 'failed');
     assert.equal(place('undo-c', prefs.get('undo-c'), { group: 'Chatting with Gemini', title: null }, 't', 'claude').outcome, 'failed');
@@ -200,9 +199,9 @@ for (const renamed of [false, true]) {
 }
 
 test('a sweep files a quick Gemini chat into Chatting with Gemini, making it again if it was deleted', async () => {
-  voiceGroup('gemini');
-  for (const id of voiceGroupIdsFor('gemini')) groups.update(id, { deleted: 1 });
-  assert.equal(voiceGroupId('gemini'), null);
+  chatGroup('gemini');
+  for (const id of chatGroupIdsFor('gemini')) groups.update(id, { deleted: 1 });
+  assert.equal(chatGroupId('gemini'), null);
   meta.set('filingFrom', '0');
   const id = 'gemini-sweep';
   const view = { id, title: 'Voice session with Gemini', claudeTitle: '', firstPrompt: 'Lights off', context: null, provider: 'gemini' as const,
@@ -219,7 +218,7 @@ test('a sweep files a quick Gemini chat into Chatting with Gemini, making it aga
     return { group: 'Chatting with Gemini', title: 'Lights off', model: 'fake' };
   };
   assert.equal(await sweep(catalog as any, [id], fakeDecide), 1);
-  const gemini = voiceGroupId('gemini');
+  const gemini = chatGroupId('gemini');
   assert.ok(gemini, 'made again');
   assert.deepEqual(emitted, ['groups'], 'open pages are told');
   assert.ok(offered.includes('Chatting with Gemini') && !offered.includes('Chatting with Claude'));
@@ -228,13 +227,13 @@ test('a sweep files a quick Gemini chat into Chatting with Gemini, making it aga
 });
 
 test("a Claude group from before the history, renamed, deleted, remade and restored is still never offered to Gemini", () => {
-  for (const id of voiceGroupIdsFor('claude')) groups.update(id, { deleted: 1 });
+  for (const id of chatGroupIdsFor('claude')) groups.update(id, { deleted: 1 });
   groups.insert('legacy-claude', 'Chatting with Claude');
   meta.set('voiceGroup', 'legacy-claude');
   meta.set('voiceGroupHistory', '[]'); // as a database from before the history was kept
   groups.update('legacy-claude', { name: 'Old Claude talk' });
   const token = mutate('Deleted', [['groups', 'legacy-claude', ['deleted']]], () => groups.update('legacy-claude', { deleted: 1 }));
-  const fresh = voiceGroup('claude');
+  const fresh = chatGroup('claude');
   assert.equal(fresh.made, true);
   assert.ok(undo(token).ok);
 
@@ -257,7 +256,7 @@ test('Switchboard\'s own messages are not read as the owner\'s, and a worker cha
 
 test("a chat Codex runs goes with Codex's own; one it only stands in on is filed as the Claude chat it is", async () => {
   assert.deepEqual([bossOf('codex'), bossOf('codex', 'claude'), bossOf('codex', 'codex'), bossOf('gemini'), bossOf(undefined), bossOf('claude', 'claude')], ['claude', 'claude', 'codex', 'gemini', 'claude', 'claude']);
-  for (const b of ['claude', 'gemini', 'codex'] as const) voiceGroup(b);
+  for (const b of ['claude', 'gemini', 'codex'] as const) chatGroup(b);
   const names = (...a: Parameters<typeof fileable>) => fileable(...a).filter((g) => /^Chatting with/.test(g.name)).map((g) => g.name);
   assert.deepEqual([names('codex', 'codex'), names('codex', 'claude'), names('codex'), names('gemini', 'gemini')], [['Chatting with Codex'], ['Chatting with Claude'], ['Chatting with Claude'], ['Chatting with Gemini']]);
   assert.equal(names().length, 3, 'said of nobody: every one');
@@ -267,7 +266,7 @@ test("a chat Codex runs goes with Codex's own; one it only stands in on is filed
   assert.ok(vague('Voice session with Codex') && vague('Chatting with Codex') && !vague('Codex setup notes'));
 
   // The filer's own round reads who the boss is from the chat, and makes its group again when it is gone.
-  for (const id of voiceGroupIdsFor('codex')) groups.update(id, { deleted: 1 });
+  for (const id of chatGroupIdsFor('codex')) groups.update(id, { deleted: 1 });
   meta.set('filingFrom', '0');
   const at = Date.now(), chat = (id: string, boss: 'claude' | 'codex') => ({ id, title: 'Voice session with Codex', claudeTitle: '', firstPrompt: 'Lights off', context: null, provider: 'codex' as const, boss, ...base, firstAt: at - 60_000, lastAsstAt: at - 1000, lastAt: at });
   const views = [chat('codex-own', 'codex'), chat('codex-stand-in', 'claude')], offered: string[][] = [];

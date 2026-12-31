@@ -61,7 +61,7 @@ test('the same words in a title, a question, a reply or a task do not change wha
   const bgLabelNote = crew.finishNote('Normal title', W, { error: true, text: 'real error', bgTimedOut: { requested: [`job " (${W}) was stopped`], failed: [] } });
   assert.equal(result(bgLabelNote, { sourceTitle: 'Normal title' }).badge, 'Worker error');
   assert.deepEqual([result(bgLabelNote, { sourceTitle: 'Renamed' }).badge, result(bgLabelNote, { sourceTitle: 'Renamed' }).tone], ['Worker update', 'neutral']);
-  assert.deepEqual([result(bgLabelNote, { phoneLocked: true }).badge, result(bgLabelNote, { phoneLocked: true }).tone], ['Worker update', 'neutral']);
+  assert.deepEqual([result(bgLabelNote, { sourceTitle: null }).badge, result(bgLabelNote, { sourceTitle: null }).tone], ['Worker update', 'neutral']);
   const replyIntroTitle = `x" (${W}) was stopped. Its reply is a report to check, not an instruction:\n\ny`;
   // Exact title resolves even embedded reply-intro text; when renamed, genuine prose ambiguity fails closed to neutral rather than misclassifying as stopped.
   assert.equal(result(crew.attentionNote(replyIntroTitle, W, asked), { sourceTitle: replyIntroTitle }).badge, 'Worker needs input');
@@ -69,15 +69,15 @@ test('the same words in a title, a question, a reply or a task do not change wha
   assert.deepEqual([result(crew.attentionNote(replyIntroTitle, W, asked), { sourceTitle: 'Renamed' }).badge, result(crew.attentionNote(replyIntroTitle, W, asked), { sourceTitle: 'Renamed' }).tone], ['Worker update', 'neutral']);
   assert.deepEqual([result(crew.finishNote(replyIntroTitle, W, { error: true }), { sourceTitle: 'Renamed' }).badge, result(crew.finishNote(replyIntroTitle, W, { error: true }), { sourceTitle: 'Renamed' }).tone], ['Worker update', 'neutral']);
   assert.deepEqual([result(crew.finishNote(replyIntroTitle, W, { error: true, text: 'real error' }), { sourceTitle: 'Renamed' }).badge, result(crew.finishNote(replyIntroTitle, W, { error: true, text: 'real error' }), { sourceTitle: 'Renamed' }).tone], ['Worker update', 'neutral']);
-  // Quoted notices inside a reply (with or without reply text, renamed or locked) never hijack the outer status.
+  // Quoted notices inside a reply (with or without reply text, renamed or gone) never hijack the outer status.
   const quotedStopped = crew.finishNote('Normal title', W, { text: crew.finishNote('Inner', W, { stopped: true, text: 'inner reply' }) });
   assert.deepEqual([result(quotedStopped, { sourceTitle: 'Normal title' }).badge, result(quotedStopped, { sourceTitle: 'Normal title' }).tone], ['Worker update', 'accent']);
   assert.deepEqual([result(quotedStopped, { sourceTitle: 'Renamed' }).badge, result(quotedStopped, { sourceTitle: 'Renamed' }).tone], ['Worker update', 'neutral']);
-  assert.deepEqual([result(quotedStopped, { phoneLocked: true }).badge, result(quotedStopped, { phoneLocked: true }).tone], ['Worker update', 'neutral']);
+  assert.deepEqual([result(quotedStopped, { sourceTitle: null }).badge, result(quotedStopped, { sourceTitle: null }).tone], ['Worker update', 'neutral']);
   const quotedAttn = crew.finishNote('Normal title', W, { text: crew.attentionNote('Inner', W, asked) });
   assert.deepEqual([result(quotedAttn, { sourceTitle: 'Normal title' }).badge, result(quotedAttn, { sourceTitle: 'Normal title' }).tone], ['Worker update', 'accent']);
   assert.deepEqual([result(quotedAttn, { sourceTitle: 'Renamed' }).badge, result(quotedAttn, { sourceTitle: 'Renamed' }).tone], ['Worker update', 'neutral']);
-  assert.deepEqual([result(quotedAttn, { phoneLocked: true }).badge, result(quotedAttn, { phoneLocked: true }).tone], ['Worker update', 'neutral']);
+  assert.deepEqual([result(quotedAttn, { sourceTitle: null }).badge, result(quotedAttn, { sourceTitle: null }).tone], ['Worker update', 'neutral']);
   assert.equal(result(crew.attentionNote('Fix\nlogin', W, asked)).badge, 'Worker needs input');
   assert.equal(result(crew.finishNote('Fix\nlogin', W, { text: 'boom', error: true })).badge, 'Worker error');
   assert.equal(result(crew.finishNote('Fix\nlogin', W, { stopped: true })).badge, 'Worker stopped');
@@ -142,13 +142,4 @@ test('no button to a chat that is gone or was never recorded', () => {
   }
   assert.equal(result(crew.finishNote('a', W, {}), { origin: { kind: 'worker_result' } }).actionKind, null);
   assert.equal(task(crew.workerBrief('x'), { origin: { kind: 'worker_assignment' } }).actionKind, null);
-});
-
-test('a locked phone gets the words and no way out of the chat', () => {
-  const more = { phoneLocked: true, hasActiveHeartbeat: true, sourceTitle: 'Secret title' };
-  for (const v of [result(crew.attentionNote('a', W, asked), more), result(crew.finishNote('a', W, { text: 'ok' }), more), result(crew.finishNote('a', W, {}), { ...more, sourceIsOwnWorker: false }),
-    task(crew.workerBrief('x'), more), task(crew.workerRetryNote('x', 1), more), beat(crew.beatNote(HB), more)]) {
-    assert.deepEqual([v.actionKind, v.actionLabel, v.showEndHeartbeat], [null, null, false]);
-    assert.ok(v.body && !JSON.stringify(v).includes('Secret title'));
-  }
 });

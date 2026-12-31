@@ -1,8 +1,8 @@
 // Files and knowledge: where the owner's rules, knowledge and data live, for somebody new here. A card on the home screen that
-// can be put away, and the same in a panel from the list, phones included. Never on a locked phone: the paths go with the lock.
-import { useEffect, useState, type ReactNode } from 'react';
+// can be put away, and the same in a panel from the list, phones included.
+import { useState, type ReactNode } from 'react';
 import { useStore, type SheetBoss } from './store';
-import { Modal, useShutOnLock } from './ui';
+import { Modal } from './ui';
 import { RulesModal } from './RulesModal';
 import { guideStatusLabel, readGuideDismissed, shouldShowGuideCard, writeGuideDismissed, type GuidePaths } from './guide';
 
@@ -57,14 +57,12 @@ const RulesButtons = ({ onOpen, codex }: { onOpen: (b: SheetBoss) => void; codex
 
 /** On the home screen. Put away, it leaves a button that brings it back. */
 export function GuideCard() {
-  const phoneLocked = useStore((s) => s.phoneLocked);
   const guide = useStore((s) => s.guide);
   const [dismissed, setDismissed] = useState(() => readGuideDismissed());
   const [rulesOpen, setRulesOpen] = useState<SheetBoss | null>(null);
-  useEffect(() => { if (phoneLocked) setRulesOpen(null); }, [phoneLocked]); // not back by itself after the unlock
-  if (phoneLocked || !guide) return null;
+  if (!guide) return null;
   const dismiss = (on: boolean) => { setDismissed(on); writeGuideDismissed(on); };
-  if (!shouldShowGuideCard({ phoneLocked, guide, dismissed })) return <button onClick={() => dismiss(false)} className="block text-xs text-faint hover:text-ink">Show files & knowledge guide</button>;
+  if (!shouldShowGuideCard({ guide, dismissed })) return <button onClick={() => dismiss(false)} className="block text-xs text-faint hover:text-ink">Show files & knowledge guide</button>;
   return (
     <>
       <section aria-labelledby="guide-card" className="rounded-xl border border-line bg-bg p-4">
@@ -83,8 +81,6 @@ export function GuideCard() {
 export function GuideModal({ onClose }: { onClose: () => void }) {
   const guide = useStore((s) => s.guide);
   const [rulesOpen, setRulesOpen] = useState<SheetBoss | null>(null);
-  const shut = useShutOnLock(onClose);
-  if (shut) return null;
   return (
     <>
       <Modal title="Files & knowledge" onClose={onClose}>

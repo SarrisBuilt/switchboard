@@ -12,7 +12,7 @@ import { Conversation, MetaAcc, promptTitle, pictureIn } from './transcript.ts';
 import type { Change, SessionMeta } from './transcript.ts';
 import type { Registry } from './registry.ts';
 import type { Engine } from './engine.ts';
-import { DEFAULT_MODE, LOCKED, storedMode } from './launch.ts';
+import { DEFAULT_MODE, storedMode } from './launch.ts';
 import { CODEX_DEFAULT_MODEL, providerDir, journalPath, readProviderState, sessionBoss, type Boss } from './provider-state.ts';
 import { touch as touchSearch, invalidate as invalidateSearch } from './search.ts';
 import { heartbeats, settling, summarizeInteraction, workerRetryView, type WorkerRetryView } from './crew.ts';
@@ -428,7 +428,7 @@ export class Catalog extends EventEmitter {
       error: own?.state === 'error' && !rt && !live.length ? own.detail : null,
       automation: m?.entrypoint === 'sdk-cli' && !createdHere && !rt,
       createdHere, hasTranscript: !!f, model: rt?.model || (provider.provider === 'gemini' ? p?.model || provider.model || 'Gemini' : boss === 'codex' ? p?.model || config.codexModel || CODEX_DEFAULT_MODEL : provider.provider === 'codex' ? provider.model || 'Codex' : p?.model) || '',
-      mode: rt?.locked ? LOCKED : rt?.permissionMode || storedMode(p?.perm_mode) || DEFAULT_MODE, baseMode: storedMode(p?.perm_mode) || DEFAULT_MODE,
+      mode: rt?.permissionMode || storedMode(p?.perm_mode) || DEFAULT_MODE, baseMode: storedMode(p?.perm_mode) || DEFAULT_MODE,
       effort: (rt ? rt.effort : p?.effort) ?? '', bgTasks,
       asking: rt?.pending.size ? [...rt.pending.values()][0].tool : null,
       askingSummary: rt?.pending.size ? summarizeInteraction([...rt.pending.values()][0]).summary : null,

@@ -30,7 +30,7 @@ Open `http://localhost:3040/`.
 
 1. **Pick a boss.** Use the **New chats go to** switch at the bottom of the sidebar to choose Claude, Gemini or Codex for new chats. With only one of them installed, setup has already pointed the switch at it. Every chat keeps the boss it started with.
 2. **Start your first chat.** Click **New**, pick a working folder if you want one other than `~`, and send a prompt.
-3. **Open the built-in Guide any time.** On desktop, the home screen shows your live resolved file paths in a dismissible **Files & knowledge** card. On any screen size (phones included), click **Guide** in the sidebar to see the same paths and jump straight to **Inspect / Refresh Gemini rules** or **Codex rules**.
+3. **Open the built-in Guide any time.** On desktop, the home screen shows your live resolved file paths in a dismissible **Files & knowledge** card. On any screen size, click **Guide** in the sidebar to see the same paths and jump straight to **Inspect / Refresh Gemini rules** or **Codex rules**.
 
 ## Starting with one provider
 
@@ -52,8 +52,6 @@ It may read the files in that folder and nothing else, on all three tools; a lin
 
 **What a second provider adds.** Claude brings isolated coding workers to Gemini chats, terminal sessions, and counsel for Codex chats (`SB_CLAUDE_BRIDGE`). Codex brings reviews by another model family, and carries a Claude chat on when Claude's limit is used up. Gemini brings a boss with worker chats and heartbeats. **With all three** the council has every seat filled. Install another one any time and run `npm run setup` again; what is there is kept.
 
-One limit to know: Codex has no way to run without commands, so it never answers a locked phone. Claude and Gemini do.
-
 ## Where your files live
 
 Switchboard keeps its own state separate from Claude Code's transcripts and from your personal rules. Everything lives in four places:
@@ -62,7 +60,7 @@ Switchboard keeps its own state separate from Claude Code's transcripts and from
 |---|---|---|
 | `<switchboard>/` (this repo) | App code, `.env`, and the bundled starter `brain/` (`brain/fleet/constitution.md`, `brain/fleet/model-policy.json`, `brain/rules/`, `brain/knowledge/`) | Keep `.env` untracked. If you customize `brain/`, copy it to a private folder first (see below). |
 | `~/.claude/` | Your standing rules (`CLAUDE.md`, `rules/*.md`), Claude Code session transcripts (`projects/<folder>/*.jsonl`), and Claude Code memory (`projects/<folder>/memory/`) | Switchboard reads transcripts read-only and never edits Claude's native files. |
-| `~/.config/switchboard/` | Stitched rule sheets for Gemini and Codex chats (`gemini-rules.md`, `codex-rules.md`), optional OAuth/API files (`google/`, `asana.env`, `elevenlabs.env`), and optional `locked-mcp.json` | Rebuild them with `node scripts/gemini-rules.mjs` and `node scripts/codex-rules.mjs` (or **System health -> Refresh**) after editing `CLAUDE.md` or your constitution. |
+| `~/.config/switchboard/` | Stitched rule sheets for Gemini and Codex chats (`gemini-rules.md`, `codex-rules.md`), plus optional OAuth/API files (`google/`, `asana.env`) | Rebuild them with `node scripts/gemini-rules.mjs` and `node scripts/codex-rules.mjs` (or **System health -> Refresh**) after editing `CLAUDE.md` or your constitution. |
 | `~/.local/share/switchboard/` (or `SB_DATA`) | Switchboard's own state: `switchboard.sqlite` (names, groups, pins, undo log), `search.sqlite` (rebuilt if deleted), `files/` (chat attachments), `context/`, and `provider/` (Codex fallback journals) | Safe to back up as one folder. |
 
 ## How to add your own knowledge files (playbooks)
@@ -138,5 +136,5 @@ node /path/to/your/brain/fleet/lib/resolve-policy.mjs stage executor
 
 ## Next reading
 
-- [README.md](../README.md): full reference for `SB_*` settings, voice, phone access, council, and security.
+- [README.md](../README.md): full reference for `SB_*` settings, Tailscale access, council, and security.
 - [brain/README.md](../brain/README.md): installer details, undo steps, and policy resolver verification commands.

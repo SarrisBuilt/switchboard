@@ -9,21 +9,15 @@ import { Conversation } from './Conversation';
 import { drawerSend, tucked, crewActive, crewFlags, olderPolicy, type CrewFlag } from './drawer';
 import { ProblemCard } from './Health';
 import { GuideCard } from './Guide';
-import { Icon, Emblem, GroupTag, BossTag, CrewTag, bossOf, isVoiceGroup, StateWord, StatusDot, statusLabel, isTouch, fileSize, useNow, Modal, PromptModal, useShutOnLock } from './ui';
-import { shouldShutOnLock } from './lock-guard';
+import { Icon, Emblem, GroupTag, BossTag, CrewTag, bossOf, isChatGroup, StateWord, StatusDot, statusLabel, isTouch, fileSize, useNow, Modal, PromptModal } from './ui';
 import { called, chatBoss, fullNameOf, nameOf, type Boss } from './called';
 import { dueIn } from './health-view';
 import { rowWord, needsYouSummary, overviewInPlay, leftOf, leftWord } from './status';
 import { Menu } from './Menu';
 import { FleetView } from './Fleet';
 import { SetupsPanel } from './Setups';
-import { useVoice, startRecording, stopRecording, cancelRecording, stopSpeaking, playBlocked, setKeep, mute, unmute } from './voice';
-
-/** What a locked phone may stop: only what runs with its own limits (http.ts holds this too). */
-const mayStop = (s: Session | null, locked: boolean) => !locked || s?.mode === 'locked';
 
 export function SessionView({ renameSignal }: { renameSignal: number }) {
-  const locked = useStore((st) => st.phoneLocked);
   const current = useStore((s) => s.current);
   const s = useStore((st) => (isSession(st.current) ? st.sessions[st.current] ?? null : null));
   const boss = useStore((st) => st.boss);
@@ -42,14 +36,13 @@ export function SessionView({ renameSignal }: { renameSignal: number }) {
         <span><strong>Continuing with Codex.</strong> {s.retryAt && s.retryAt > Date.now()
           ? `Claude will be tried again after ${new Date(s.retryAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`
           : 'Your next message will try Claude again.'}</span>
-        {!locked && <button disabled={s.status === 'busy' || s.status === 'waiting' || s.status === 'starting'} onClick={() => retryClaude(s.id)}
-          className="rounded border border-line px-2 py-1 hover:bg-sunk disabled:opacity-40">Try Claude next message</button>}
+        <button disabled={s.status === 'busy' || s.status === 'waiting' || s.status === 'starting'} onClick={() => retryClaude(s.id)}
+          className="rounded border border-line px-2 py-1 hover:bg-sunk disabled:opacity-40">Try Claude next message</button>
       </div>}
       {s && !s.workerOf && bossOf(s) !== boss && <div className="strip bg-panel px-4 py-1.5 text-xs text-mute">
         {`This chat started with ${fullNameOf(bossOf(s))} and stays with ${nameOf(bossOf(s))}.`}
       </div>}
       <Conversation id={current} conv={conv} />
-      <VoiceLine id={current} />
       <Composer s={s} id={current} />
     </section>
     <WorkerDrawer />
@@ -64,7 +57,6 @@ function RetryCountdown({ at }: { at: number }) {
 
 /** What a worker waits for once its turn has ended: the next try after a temporary error, or its background tasks. Nothing for any other chat. */
 function WorkerStateBanner({ s, id }: { s: Session; id: string }) {
-  const locked = useStore((st) => st.phoneLocked);
   const r = s.retrying;
   if (!r && !s.settling) return null;
   const button = 'shrink-0 rounded border border-line px-2 py-1 text-ink hover:bg-sunk';
@@ -82,17 +74,16 @@ function WorkerStateBanner({ s, id }: { s: Session; id: string }) {
           ? <>Temporary error ({r.reason}). Automatic retry {r.attempt} of {r.max} <RetryCountdown at={r.nextAt} /></>
           : <>Automatic retry {r.attempt} of {r.max} running ({r.reason}).</>}
       </span>
-      {r.state === 'waiting' ? !locked && <>
+      {r.state === 'waiting' ? <>
         <button onClick={() => void retryHealthEffect('worker_retry', id)} className={button}>Retry now</button>
         <button onClick={() => void cancelWorkerRetry(id)} className={button}>Cancel retry</button>
-      </> : mayStop(s, locked) && <button onClick={() => interrupt(id)} className={button}>Stop</button>}
+      </> : <button onClick={() => interrupt(id)} className={button}>Stop</button>}
     </div>
   );
 }
 
-/** The open sandbox sheet: shuts through useShutOnLock so even a batched lock/unlock never leaves an earlier sheet open. */
+/** The open sandbox sheet. */
 function SandboxModal({ policy, older, onClose }: { policy: WorkerPolicyInfo; older: number | null; onClose: () => void }) {
-  if (useShutOnLock(onClose)) return null;
   return (
     <Modal title="Worker sandbox" onClose={onClose}>
       {older !== null && (
@@ -112,25 +103,18 @@ function SandboxModal({ policy, older, onClose }: { policy: WorkerPolicyInfo; ol
   );
 }
 
-/** What a worker can reach, on its header: opens the full list. Nothing for another chat, or on a locked phone. */
+/** What a worker can reach, on its header: opens the full list. Nothing for another chat. */
 function SandboxChip({ s }: { s: Session | null }) {
-  const phoneLocked = useStore((st) => st.phoneLocked);
-  const lockGen = useStore((st) => st.lockGen);
   const policy = useStore((st) => st.workerPolicy);
-  // Keep the generation at which the sheet was opened so a batched lock/unlock while policy is null never remounts it.
-  const [openedGen, setOpenedGen] = useState<number | null>(null);
-  const open = openedGen !== null && !shouldShutOnLock(phoneLocked, lockGen, openedGen);
-  useEffect(() => {
-    if (openedGen !== null && shouldShutOnLock(phoneLocked, lockGen, openedGen)) setOpenedGen(null);
-  }, [openedGen, phoneLocked, lockGen]);
-  if (!s?.workerOf || phoneLocked || !policy) return null;
+  const [open, setOpen] = useState(false);
+  if (!s?.workerOf || !policy) return null;
   const older = olderPolicy(s, policy.version);
   return (
     <>
-      <button onClick={() => setOpenedGen(lockGen)} className={`flex shrink-0 ${CHIP} ${older === null ? '' : 'font-bold text-warn-ink'} hover:bg-sunk hover:text-ink`} title={older === null ? 'What this worker can use' : 'Started under older limits: restarts once it is quiet'}>
+      <button onClick={() => setOpen(true)} className={`flex shrink-0 ${CHIP} ${older === null ? '' : 'font-bold text-warn-ink'} hover:bg-sunk hover:text-ink`} title={older === null ? 'What this worker can use' : 'Started under older limits: restarts once it is quiet'}>
         <span className="text-faint">sandbox</span>{older === null ? <>v{policy.version} · {policy.mcpServers} MCP · {policy.tools.length} tools</> : <>v{older}, restart needed</>}
       </button>
-      {open && <SandboxModal policy={policy} older={older} onClose={() => setOpenedGen(null)} />}
+      {open && <SandboxModal policy={policy} older={older} onClose={() => setOpen(false)} />}
     </>
   );
 }
@@ -277,7 +261,6 @@ function HomeRow({ s, summary, crew }: { s: Session; summary?: string | null; cr
 
 /** Nothing open (wide screens only): what needs the owner, what is wrong and what is running (each only when there is any), a way to start, where the files live, the shortcuts. */
 function Empty() {
-  const phoneLocked = useStore((s) => s.phoneLocked);
   const health = useStore((s) => s.health);
   const sessions = useStore((s) => s.sessions);
   const { queue, working, flags, busy } = useMemo(() => {
@@ -285,7 +268,7 @@ function Empty() {
     const listed = all.filter((s) => !tucked(s, sessions));
     return { ...overviewInPlay(all, listed, { crewActive: crewActive(sessions) }), flags: crewFlags(sessions), busy: all.some((s) => s.status === 'busy' && !s.archived) };
   }, [sessions]);
-  const problems = phoneLocked ? [] : health?.problems ?? [];
+  const problems = health?.problems ?? [];
   return (
     // Centred by the margin, not by the flex box: that would cut off the top of a list taller than the window.
     <div className="flex h-full overflow-y-auto p-8">
@@ -354,7 +337,7 @@ function ContextMeter({ s, rule }: { s: Session; rule: CompactRule }) {
     </div>
   );
 }
-const SHORT_MODE: Record<string, string> = { plan: 'plan mode', manual: 'manual approvals', auto: 'auto permissions', acceptEdits: 'accepts edits, asks for the rest', locked: 'locked phone limits' }; // locked: while the process that answered the locked phone still runs
+const SHORT_MODE: Record<string, string> = { plan: 'plan mode', manual: 'manual approvals', auto: 'auto permissions', acceptEdits: 'accepts edits, asks for the rest' };
 const STATUS_TONE: Partial<Record<Session['status'], string>> = { busy: 'text-accent-ink', waiting: 'font-bold text-warn-ink', starting: 'text-info', stopping: 'text-info' };
 const CHIP = 'min-w-0 items-center gap-1 rounded border border-line px-1';
 const tick = (on: boolean, label: string) => `${on ? '✓ ' : '   '}${label}`;
@@ -369,10 +352,9 @@ function Header({ s, id, renameSignal }: { s: Session | null; id: string; rename
   const codexModels = useStore((st) => st.codexModels);
   const [editing, setEditing] = useState(false);
   const [groupFor, setGroupFor] = useState<string | null>(null); // the session a new group is being named for
-  const locked = useStore((st) => st.phoneLocked); // then nothing here changes the chat: it is there to be read and talked to
   const first = useRef(renameSignal);
   useEffect(() => { if (renameSignal !== first.current) setEditing(true); }, [renameSignal]);
-  useEffect(() => { setEditing(false); setGroupFor(null); }, [id, locked]);
+  useEffect(() => { setEditing(false); setGroupFor(null); }, [id]);
   if (!s) return <div className="bar glass safe-t"><div className="h-14" /></div>;
   const group = groups.find((g) => g.id === s.groupId);
   const gem = s.provider === 'gemini' ? geminiOf(s, fams) : null; // a Gemini chat: its own model families and levels
@@ -385,7 +367,7 @@ function Header({ s, id, renameSignal }: { s: Session | null; id: string; rename
     : s.where === 'headless' ? 'run by another program'
     : 'a message resumes it here';
   const copy = (text: string, what: string) => navigator.clipboard?.writeText(text).then(() => toast(`Copied ${what}`), () => toast(text));
-  /** The part of the menu that changes nothing, so a locked phone has it too. */
+  /** The part of the menu that changes nothing. */
   const look = [
     { label: 'Open in new window', onClick: () => openWindow(s.id) },
     { label: 'Copy resume command', disabled: codex && !s.codexThreadId, onClick: () => copy(s.provider === 'codex' && s.codexThreadId ? `codex resume ${s.codexThreadId}` : `claude --resume ${s.id}`, 'resume command') },
@@ -401,7 +383,7 @@ function Header({ s, id, renameSignal }: { s: Session | null; id: string; rename
           <Icon name="back" size={20} />
         </button>
         <div className="min-w-0 flex-1">
-          {editing && !locked ? (
+          {editing ? (
             <input
               autoFocus
               defaultValue={s.name ?? s.title}
@@ -414,11 +396,11 @@ function Header({ s, id, renameSignal }: { s: Session | null; id: string; rename
               className="w-full rounded border border-accent bg-bg px-1.5 py-0.5 font-bold outline-none"
             />
           ) : (
-            <button onClick={() => setEditing(true)} disabled={locked} className="group flex max-w-full items-center gap-1.5 text-left font-bold" title={locked ? undefined : 'Rename (F2)'}>
+            <button onClick={() => setEditing(true)} className="group flex max-w-full items-center gap-1.5 text-left font-bold" title="Rename (F2)">
               <span className="shrink-0 rounded-full bg-accent-soft px-2 text-[11px] leading-5 text-accent-ink">{nameOf(bossOf(s))}</span>
-              {group && !isVoiceGroup(group) && <GroupTag g={group} />}
+              {group && !isChatGroup(group) && <GroupTag g={group} />}
               <span className="truncate">{s.title}</span>
-              {!locked && <Icon name="pencil" size={12} className="shrink-0 text-faint opacity-0 group-hover:opacity-100" />}
+              <Icon name="pencil" size={12} className="shrink-0 text-faint opacity-0 group-hover:opacity-100" />
             </button>
           )}
           {/* Status first, then labelled chips. The line wraps rather than cut one of them. */}
@@ -447,7 +429,7 @@ function Header({ s, id, renameSignal }: { s: Session | null; id: string; rename
             {s.heartbeat && (
               <span className={`flex ${CHIP}`} title="A recurring nudge keeps this chat working until then.">
                 <span className="text-faint">heartbeat</span>every {s.heartbeat.every}m, until {new Date(s.heartbeat.until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
-                {!locked && <button onClick={() => clearHeartbeat(s.id)} className="ml-0.5 rounded px-1 hover:bg-sunk hover:text-ink" aria-label="End the heartbeat">✕</button>}
+                <button onClick={() => clearHeartbeat(s.id)} className="ml-0.5 rounded px-1 hover:bg-sunk hover:text-ink" aria-label="End the heartbeat">✕</button>
               </span>
             )}
           </div>
@@ -455,7 +437,7 @@ function Header({ s, id, renameSignal }: { s: Session | null; id: string; rename
             <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-mute">
               <span className="shrink-0"><StateWord w={leftWord(leftOf(s)!.state)} /></span>
               <span className="truncate" title={leftOf(s)!.line}>{leftOf(s)!.line}</span>
-              {!locked && <button onClick={() => setDone(s.id, true)} className="shrink-0 rounded border border-line px-1.5 hover:bg-sunk hover:text-ink" title="Take it off Left unfinished. Anything new in this chat puts it back up for reading.">Mark done</button>}
+              <button onClick={() => setDone(s.id, true)} className="shrink-0 rounded border border-line px-1.5 hover:bg-sunk hover:text-ink" title="Take it off Left unfinished. Anything new in this chat puts it back up for reading.">Mark done</button>
             </div>
           )}
         </div>
@@ -463,7 +445,7 @@ function Header({ s, id, renameSignal }: { s: Session | null; id: string; rename
         {s.bgTasks > 0 && (
           <Menu
             items={s.where === 'here' && bg.length
-              ? bg.map((t) => ({ label: `${locked ? '' : 'Stop: '}${(t.description ?? t.task_id).slice(0, 60)}`, disabled: locked, onClick: () => stopTask(s.id, t.task_id) }))
+              ? bg.map((t) => ({ label: `Stop: ${(t.description ?? t.task_id).slice(0, 60)}`, onClick: () => stopTask(s.id, t.task_id) }))
               : [{ label: `${s.bgTasks} task${s.bgTasks > 1 ? 's' : ''} running in the terminal copy`, disabled: true }]}
             trigger={(open) => (
               <button onClick={open} className="flex shrink-0 items-center gap-1 rounded-md border border-line px-2 py-1 text-xs hover:bg-sunk" title="Background tasks">
@@ -474,7 +456,7 @@ function Header({ s, id, renameSignal }: { s: Session | null; id: string; rename
         )}
 
         {s.ctx !== null && <ContextMeter s={s} rule={compact} />}
-        {!locked && <select
+        <select
           value={s.groupId && groups.some((g) => g.id === s.groupId) ? s.groupId : ''}
           onChange={(e) => {
             const v = e.target.value;
@@ -487,19 +469,16 @@ function Header({ s, id, renameSignal }: { s: Session | null; id: string; rename
           <option value="">No group</option>
           {groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
           <option value="__new">New group…</option>
-        </select>}
+        </select>
 
-        {s.where === 'terminal' && !locked && <span className="hidden @xl:block"><TakeOverButton s={s} /></span>}
-        {s.where === 'here' && s.status !== 'busy' && mayStop(s, locked) && (
+        {s.where === 'terminal' && <span className="hidden @xl:block"><TakeOverButton s={s} /></span>}
+        {s.where === 'here' && s.status !== 'busy' && (
           <button onClick={() => stopProcess(s.id)} className="hidden items-center gap-1 rounded-md border border-line px-2 py-1 text-xs hover:bg-sunk @xl:flex" title="Stop the claude process (the next message starts it again)">
             <Icon name="power" size={13} /> Stop
           </button>
         )}
         <Menu
-          items={locked ? [
-            ...(s.where === 'here' && mayStop(s, locked) ? [{ label: 'Stop process', disabled: s.status === 'busy', onClick: () => stopProcess(s.id) }] : []),
-            ...look,
-          ] : [
+          items={[
             ...(gem && (s.where === 'here' || s.where === 'closed') ? [
               { label: `Model: ${gem.fam.name}`, sub: fams.map((f) => ({ label: tick(gem.fam.id === f.id, f.name), onClick: () => setModel(s.id, f.id) })) },
               ...(gem.fam.efforts.length ? [{ label: `Effort: ${gem.effort}`, sub: gem.fam.efforts.map((e) => ({ label: tick(gem.effort === e, e), onClick: () => setEffort(s.id, e) })) }] : []),
@@ -565,7 +544,7 @@ function Header({ s, id, renameSignal }: { s: Session | null; id: string; rename
           )}
         />
       </div>
-      {groupFor && !locked && (
+      {groupFor && (
         <PromptModal title="New group" label="Group name" submitLabel="Create and move" maxLength={60} onSubmit={async (name) => { const gid = await createGroup(name); if (gid) await moveToGroup(groupFor, gid); }} onClose={() => setGroupFor(null)} />
       )}
     </header>
@@ -592,7 +571,6 @@ function TakeOverButton({ s, big }: { s: Session; big?: boolean }) {
 const EMPTY: Draft = { text: '', images: [], files: [] };
 
 function Composer({ s, id }: { s: Session | null; id: string }) {
-  const locked = useStore((st) => st.phoneLocked);
   const draft = useStore((st) => st.drafts[id]) ?? EMPTY;
   if (s && (s.where === 'terminal' || s.where === 'background' || s.where === 'headless')) {
     const why = s.where === 'terminal'
@@ -602,7 +580,7 @@ function Composer({ s, id }: { s: Session | null; id: string }) {
       <div className="safe-b">
         <div className="glass mx-3 my-2 flex items-center justify-between gap-3 rounded-2xl px-4 py-3 text-xs text-mute md:mx-8">
           <span>{why}</span>
-          {s.where === 'terminal' && !locked && <TakeOverButton s={s} big />}
+          {s.where === 'terminal' && <TakeOverButton s={s} big />}
         </div>
       </div>
     );
@@ -624,16 +602,15 @@ function WorkerPill({ w }: { w: Session }) {
 function Workers({ id }: { id: string }) {
   const sessions = useStore((st) => st.sessions);
   const open = useStore((st) => st.drawerId);
-  const locked = useStore((st) => st.phoneLocked); // no drawer then: a worker opens as a chat
   const mine = useMemo(() => Object.values(sessions).filter((w) => w.workerOf === id && !w.archived).sort((a, b) => a.firstAt - b.firstAt), [sessions, id]);
   if (!mine.length) return null;
   return (
     <div className="shrink-0 px-3 pt-2 md:px-8"><div className="glass mx-auto flex max-w-4xl min-w-0 items-center gap-1.5 overflow-x-auto rounded-xl px-3 py-1.5 text-xs" aria-label="Workers">
       <span className="shrink-0 text-faint">Workers</span>
       {mine.map((w) => (
-        <button key={w.id} onClick={() => (locked ? select(w.id) : open === w.id ? closeDrawer() : openDrawer(w.id))} aria-pressed={open === w.id}
+        <button key={w.id} onClick={() => (open === w.id ? closeDrawer() : openDrawer(w.id))} aria-pressed={open === w.id}
           className={`flex max-w-72 shrink-0 items-center gap-1.5 rounded-md border px-2 py-0.5 ${open === w.id ? 'border-accent bg-accent-soft' : 'border-line hover:bg-sunk'}`}
-          title={`${nameOf('claude')} · ${w.title}: ${statusLabel(w)}${w.askingSummary ? ` (${w.askingSummary})` : ''}. ${locked ? 'Open it.' : open === w.id ? 'Close it.' : 'Open it beside this chat.'}`}>
+          title={`${nameOf('claude')} · ${w.title}: ${statusLabel(w)}${w.askingSummary ? ` (${w.askingSummary})` : ''}. ${open === w.id ? 'Close it.' : 'Open it beside this chat.'}`}>
           <StatusDot s={w} /><span className="shrink-0 font-bold">{nameOf('claude')}</span><span className="text-faint">·</span><span className="truncate">{w.title}</span><WorkerPill w={w} />
         </button>
       ))}
@@ -645,21 +622,18 @@ const NO_COMMANDS: string[] = [];
 
 /**
  * The message box. `children` sit directly above it, inside the same block (the New session settings). `named`: the boss the
- * words typed so far call by name; a new chat goes to that one, and the box says so. Never for a chat that exists. `box`: the
- * draft it holds, where that is not the chat's own (New on a locked phone).
+ * words typed so far call by name; a new chat goes to that one, and the box says so. Never for a chat that exists.
  */
-function Editor({ id, box = id, draft, busy, placeholder, named, children }: { id: string; box?: string; draft: Draft; busy?: boolean; placeholder?: string; named?: Boss | null; children?: ReactNode }) {
+function Editor({ id, draft, busy, placeholder, named, children }: { id: string; draft: Draft; busy?: boolean; placeholder?: string; named?: Boss | null; children?: ReactNode }) {
   const who = useStore((st) => nameOf(chatBoss(st.sessions[id])));
   const ta = useRef<HTMLTextAreaElement>(null);
   const file = useRef<HTMLInputElement>(null);
   const [sending, setSending] = useState(false);
   const commands = useStore((st) => (st.conv?.id === id ? st.conv.commands : st.drawerConv?.id === id ? st.drawerConv.commands : NO_COMMANDS));
   const [pick, setPick] = useState(0);
-  const locked = useStore((st) => st.phoneLocked); // no commands, no files (a picture goes in the message itself), and only its own replies to stop
-  const stoppable = useStore((st) => !!busy && mayStop(st.sessions[id] ?? null, st.phoneLocked));
   // Slash commands, as in the terminal: typing "/" lists them, Tab or Enter completes.
   const word = draft.text.match(/^\/([\w:.-]*)$/)?.[1];
-  const matches = word === undefined || locked ? [] : commands
+  const matches = word === undefined ? [] : commands
     .filter((c) => c.toLowerCase().startsWith(word.toLowerCase()) || (word.length > 1 && c.toLowerCase().includes(word.toLowerCase())))
     .sort((a, b) => Number(!a.startsWith(word)) - Number(!b.startsWith(word)) || a.length - b.length)
     .slice(0, 8);
@@ -673,7 +647,7 @@ function Editor({ id, box = id, draft, busy, placeholder, named, children }: { i
   }, [draft.text]);
   useEffect(() => { if (!isTouch()) ta.current?.focus(); }, [id]);
 
-  const update = (d: Partial<Draft>) => setDraft(box, { ...draft, ...d });
+  const update = (d: Partial<Draft>) => setDraft(id, { ...draft, ...d });
   // Pictures up to 5 MB go in the message itself (Claude sees them directly); anything else,
   // a bigger picture too, is saved on the server and Claude opens it from there.
   const addFiles = async (list: FileList | File[]) => {
@@ -684,7 +658,7 @@ function Editor({ id, box = id, draft, busy, placeholder, named, children }: { i
     if (saved.length > room) toast(`Up to 10 files a message: ${saved.length - Math.max(room, 0)} left out`, { level: 'error' });
     for (const f of saved.slice(0, Math.max(room, 0))) {
       if (f.size > 25 * 1024 * 1024) { toast(`${f.name || 'File'} is over 25 MB`, { level: 'error' }); continue; }
-      void attachFile(box, f);
+      void attachFile(id, f);
     }
     if (!inline.length) return;
     const imgs: Draft['images'] = [];
@@ -693,8 +667,8 @@ function Editor({ id, box = id, draft, busy, placeholder, named, children }: { i
       imgs.push({ media_type: f.type, data, url: URL.createObjectURL(f) });
     }
     // Read afresh: a file upload may have changed the box meanwhile.
-    const cur = get().drafts[box] ?? EMPTY;
-    setDraft(box, { ...cur, images: [...cur.images, ...imgs] });
+    const cur = get().drafts[id] ?? EMPTY;
+    setDraft(id, { ...cur, images: [...cur.images, ...imgs] });
   };
   const uploading = draft.files.some((f) => !f.id);
   const submit = async () => {
@@ -703,13 +677,13 @@ function Editor({ id, box = id, draft, busy, placeholder, named, children }: { i
     if (uploading) { toast('Still uploading a file. Send again when it shows its size.'); return; }
     if (/^\/clear\b/.test(text)) { toast('/clear starts a new conversation. Use New instead; this one stays in the list.', { level: 'error' }); return; }
     setSending(true);
-    setDraft(box, null);
+    setDraft(id, null);
     const files = draft.files.map((f) => ({ id: f.id!, name: f.name, size: f.size, sid: f.sid }));
     // This box's own chat, named: a box for any chat but the open one never sends into the open one.
     const outcome = id === 'new' || id === get().current ? await sendMessage(text, draft.images, files, undefined, (id === 'new' && named) || undefined) : await sendMessageTo(id, text, draft.images, files);
     // Only a definite failure gives the text back; an uncertain one stays in the
     // conversation with its own retry, so it can never be sent twice under two ids.
-    if (outcome === 'failed' && !get().drafts[box]) setDraft(box, draft);
+    if (outcome === 'failed' && !get().drafts[id]) setDraft(id, draft);
     setSending(false);
   };
 
@@ -755,7 +729,7 @@ function Editor({ id, box = id, draft, busy, placeholder, named, children }: { i
                   <Icon name="file" size={13} className="shrink-0 text-faint" />
                   <span className="truncate">{f.name}</span>
                   <span className="shrink-0 text-faint">{f.id ? fileSize(f.size) : 'uploading…'}</span>
-                  <button onClick={() => { const cur = get().drafts[box] ?? EMPTY; setDraft(box, { ...cur, files: cur.files.filter((x) => x.key !== f.key) }); }} className="shrink-0 rounded p-0.5 text-faint hover:text-ink" aria-label={`Remove ${f.name}`}>
+                  <button onClick={() => { const cur = get().drafts[id] ?? EMPTY; setDraft(id, { ...cur, files: cur.files.filter((x) => x.key !== f.key) }); }} className="shrink-0 rounded p-0.5 text-faint hover:text-ink" aria-label={`Remove ${f.name}`}>
                     <Icon name="x" size={11} />
                   </button>
                 </div>
@@ -763,7 +737,7 @@ function Editor({ id, box = id, draft, busy, placeholder, named, children }: { i
             </div>
           )}
           <div className="composer glass p-1.5">
-            <input ref={file} type="file" accept={locked ? 'image/*' : undefined} multiple hidden onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ''; }} />
+            <input ref={file} type="file" multiple hidden onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ''; }} />
             <textarea
               ref={ta}
               rows={1}
@@ -779,23 +753,22 @@ function Editor({ id, box = id, draft, busy, placeholder, named, children }: { i
                   if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey && matches[at] !== word)) { e.preventDefault(); complete(matches[at]); return; }
                 }
                 if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !isTouch()) { e.preventDefault(); submit(); }
-                if (e.key === 'Escape' && stoppable) { e.preventDefault(); interrupt(id); }
+                if (e.key === 'Escape' && busy) { e.preventDefault(); interrupt(id); }
               }}
               className="block max-h-[40vh] min-h-[1.6em] w-full resize-none bg-transparent px-2 pt-1.5 pb-1 outline-none placeholder:text-faint"
             />
             <div className="flex flex-wrap items-end gap-2">
-              <button onClick={() => file.current?.click()} className="mb-0.5 rounded-lg p-1.5 text-faint hover:bg-sunk hover:text-ink" aria-label={locked ? 'Attach pictures' : 'Attach files'} title={locked ? 'Attach pictures' : 'Attach files or pictures (or paste, or drop them here)'}>
+              <button onClick={() => file.current?.click()} className="mb-0.5 rounded-lg p-1.5 text-faint hover:bg-sunk hover:text-ink" aria-label="Attach files" title="Attach files or pictures (or paste, or drop them here)">
                 <Icon name="clip" size={18} />
               </button>
               {/* Always there on New, so a screen reader hears the words come and go. */}
               <span role="status" className="mr-auto mb-0.5 self-center">{named && <span data-boss={named} className="flex items-center gap-1.5 rounded-full border border-(--accent-line) bg-accent-soft px-2.5 py-0.5 text-xs whitespace-nowrap text-accent-ink"><span aria-hidden="true" className="size-1.5 rounded-full bg-accent" />Routing to {nameOf(named)}</span>}</span>
-              {stoppable && (
+              {busy && (
                 <button onClick={() => interrupt(id)} className="mb-0.5 flex items-center gap-1 rounded-lg border border-line px-2 py-1 text-xs hover:bg-sunk" title="Stop this reply (Esc)">
                   <Icon name="stop" size={12} /> Stop
                 </button>
               )}
-              {!locked && <SwearSwitch />}
-              <MicButton id={id} />
+              <SwearSwitch />
               <button
                 onClick={submit}
                 disabled={sending || uploading || (!draft.text.trim() && !draft.images.length && !draft.files.length)}
@@ -843,98 +816,6 @@ function SwearSwitch() {
   );
 }
 
-/** Talk instead of typing: tap, speak, it sends when you pause; the reply is read aloud. */
-function MicButton({ id }: { id: string }) {
-  const phase = useVoice((v) => v.phase);
-  const level = useVoice((v) => v.level);
-  const keep = useVoice((v) => v.keep);
-  const muted = useVoice((v) => v.muted);
-  if (phase === 'off') return null;
-  return (
-    <>
-      <button
-        onClick={() => setKeep(!keep)}
-        aria-pressed={keep}
-        className={`mb-0.5 rounded-lg p-1.5 ${keep ? 'go' : 'text-faint hover:text-ink'}`}
-        aria-label="Keep talking"
-        title={keep ? 'Keep talking is on: after each reply the mic opens again. Tap to turn it off.' : 'Keep talking: after each reply, the mic opens again by itself'}
-      >
-        <Icon name="loop" size={16} />
-      </button>
-      {keep && (
-        <button
-          onClick={() => (muted ? unmute(id) : mute())}
-          aria-pressed={muted}
-          className={`mb-0.5 flex items-center gap-1 rounded-lg border px-2 py-1 text-xs ${muted ? 'border-danger bg-danger/10 font-bold text-danger' : 'border-line hover:bg-sunk'}`}
-          aria-label={muted ? 'Unmute' : 'Mute'}
-          title={muted ? 'Muted: the mic stays shut. Tap to listen again.' : 'Mute: the mic closes and stays shut, nothing is sent. Replies are still read. Keep talking stays on.'}
-        >
-          <Icon name={muted ? 'micoff' : 'mic'} size={14} /> {muted ? 'Unmute' : 'Mute'}
-        </button>
-      )}
-      <Mic id={id} phase={phase} level={level} keep={keep} />
-    </>
-  );
-}
-
-/** Above the message box while something spoken is heard, thought about or answered: who is at it, and the words still waited on. */
-function VoiceLine({ id }: { id: string }) {
-  const phase = useVoice((v) => v.phase), arming = useVoice((v) => v.arming), waits = useVoice((v) => v.waits);
-  const fetching = useVoice((v) => v.fetchingWho), speaking = useVoice((v) => v.speakingWho);
-  const here = useStore((st): Boss => (id === 'new' ? st.boss : chatBoss(st.sessions[id])));
-  const owing = [...new Set(waits.map((w) => w.boss))];
-  // Between two replies the phase stays "speaking" while the next one is fetched (voice.ts next()): nobody is talking then.
-  const text = phase === 'recording' || arming ? `${nameOf(here)} is listening`
-    : (phase === 'speaking' || phase === 'blocked') && (speaking || !fetching) ? (phase === 'blocked' ? 'Tap Play reply to hear the answer' : `${nameOf(speaking ?? here)} is speaking`)
-    : phase === 'sending' ? 'Writing down what you said'
-    : owing.length ? `${owing.map(nameOf).join(' and ')} ${owing.length > 1 ? 'are' : 'is'} thinking` : fetching ? `${nameOf(fetching)} is about to speak` : '';
-  const heard = text.endsWith('thinking') ? waits.at(-1)?.heard : '';
-  if (!text) return null;
-  return (
-    <div role="status" className="shrink-0 px-3 pt-2 text-xs text-mute md:px-8">
-      <div className="mx-auto flex max-w-4xl gap-2"><span className="shrink-0 font-bold text-accent-ink">{text}</span>{heard && <span className="truncate">“{heard}”</span>}</div>
-    </div>
-  );
-}
-
-function Mic({ id, phase, level, keep }: { id: string; phase: string; level: number; keep: boolean }) {
-  const base = 'mb-0.5 flex items-center gap-1 rounded-lg p-1.5 text-xs';
-  if (phase === 'recording') {
-    return (
-      <span className="mb-0.5 flex items-center gap-1">
-        {!keep && (
-          <button onClick={() => cancelRecording()} className="rounded p-1 text-faint hover:text-ink" aria-label="Cancel recording" title="Cancel: nothing is sent">
-            <Icon name="x" size={14} />
-          </button>
-        )}
-        <button onClick={stopRecording} className={`${base} bg-danger text-on`} style={{ boxShadow: `0 0 0 ${2 + Math.round(level * 6)}px color-mix(in oklab, var(--color-danger) 35%, transparent)` }} aria-label="Stop and send" title="Listening. Pause to send, or tap to send now.">
-          <Icon name="mic" size={16} />
-        </button>
-      </span>
-    );
-  }
-  if (phase === 'sending') return <span className={`${base} text-faint`} title="Writing down what you said"><Icon name="mic" size={16} className="pulse" /></span>;
-  if (phase === 'speaking') {
-    return (
-      <button onClick={stopSpeaking} className={`${base} border border-line hover:bg-sunk`} aria-label="Stop reading" title="Stop reading the reply aloud">
-        <Icon name="speaker" size={16} /> Stop
-      </button>
-    );
-  }
-  if (phase === 'blocked') {
-    return (
-      <button onClick={playBlocked} className={`${base} go font-bold`} aria-label="Play the reply">
-        <Icon name="speaker" size={16} /> Play reply
-      </button>
-    );
-  }
-  return (
-    <button onClick={() => void startRecording(id)} className={`${base} text-faint hover:text-ink`} aria-label="Talk" title="Talk: tap, speak, and it sends when you pause. The reply is read aloud.">
-      <Icon name="mic" size={18} />
-    </button>
-  );
-}
-
 // Taller on a phone, where a thumb has to hit it.
 const FIELD = 'w-full min-w-0 rounded-lg border border-line bg-bg px-1.5 py-1 text-xs text-ink max-md:py-2';
 
@@ -954,10 +835,7 @@ function NewSession() {
   const linking = useStore((s) => s.linking);
   useEffect(() => { loadContexts(); }, []);
   const byLink = linking || (!!linked && nd.contextId === linked.id);
-  const locked = useStore((s) => s.phoneLocked); // it runs with the locked phone's limits (launch.ts LOCKED): no settings to show
-  // A draft of its own while locked: what they typed unlocked and did not send is not for whoever holds the phone (voice.ts keep too).
-  const box = locked ? 'new-locked' : 'new';
-  const draft = useStore((s) => s.drafts[box]) ?? EMPTY;
+  const draft = useStore((s) => s.drafts.new) ?? EMPTY;
   const boss = useStore((s) => s.boss);
   // A name typed first ("Claude, ...") decides over the master switch, and everything below follows it: what is shown, what is
   // sent, and the words in the box. Each boss's own model and level stay as they are kept, so taking the name out brings them back.
@@ -968,10 +846,9 @@ function NewSession() {
   const cauto = nd.cmodel === 'auto', cefforts = codexEfforts(nd.cmodel, codexModels);
   const fams = useStore((s) => s.gemini);
   const fam = fams.find((f) => f.id === nd.gmodel) ?? fams[0];
-  const gauto = nd.gmodel === 'auto'; // also with no judge set up: small spoken commands and the defaults need none (router.ts decideGemini)
+  const gauto = nd.gmodel === 'auto'; // also with no judge set up: the default effort needs none (router.ts decideGemini)
   const setups = useStore((s) => s.setups).filter((x) => x.boss === runs);
   const [editing, setEditing] = useState(false);
-  useEffect(() => { if (locked) setEditing(false); }, [locked]);
   return (
     <section className="flex h-full min-h-0 flex-col">
       <header className="bar glass safe-t">
@@ -985,15 +862,13 @@ function NewSession() {
       <div className="hero flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-hidden px-5 text-center">
         <Emblem size={68} className="mb-2" />
         <h2 className="text-2xl font-bold tracking-tight md:text-3xl">Hello</h2>
-        <p className="max-w-[46ch] text-sm text-balance text-mute">Start typing or talking. Start with "{nameOf('claude')}," "{nameOf('gemini')}," or "{nameOf('codex')}," to route by name.</p>
-        {locked && codex && <p className="max-w-[46ch] text-xs text-balance text-warn-ink">{nameOf('codex')} cannot be held to a locked phone's limits. Unlock your phone, or start with "{nameOf('claude')}," or "{nameOf('gemini')},".</p>}
+        <p className="max-w-[46ch] text-sm text-balance text-mute">Start with "{nameOf('claude')}," "{nameOf('gemini')}," or "{nameOf('codex')}," to route by name.</p>
         <span data-boss={boss} className="flex items-center gap-1.5 rounded-full border border-line bg-white/[.03] px-2.5 py-0.5 text-[11px] text-mute">
           <span aria-hidden="true" className="size-1.5 rounded-full bg-accent opacity-80" />Default: {nameOf(boss)}
         </span>
       </div>
-      <VoiceLine id="new" />
-      <Editor id="new" box={box} draft={draft} named={named} placeholder="Message Switchboard">
-        {!locked && <div className="glass mb-2 grid max-h-[45dvh] overflow-y-auto grid-cols-[repeat(auto-fit,minmax(7rem,1fr))] gap-x-3 gap-y-2 rounded-2xl p-3">
+      <Editor id="new" draft={draft} named={named} placeholder="Message Switchboard">
+        <div className="glass mb-2 grid max-h-[45dvh] overflow-y-auto grid-cols-[repeat(auto-fit,minmax(7rem,1fr))] gap-x-3 gap-y-2 rounded-2xl p-3">
           {byLink && (
             <div className="col-span-full flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
               <span className="text-[11px] text-mute">Background</span>
@@ -1085,9 +960,9 @@ function NewSession() {
               : auto ? 'Auto picks the model and effort for each message. Choosing them by hand, here or later in the session menu, keeps them fixed.'
               : 'Permissions, model and effort are remembered, and can be changed later in the session menu.'}
           </p>
-        </div>}
+        </div>
       </Editor>
-      {editing && !locked && <SetupsPanel boss={runs} onClose={() => setEditing(false)} />}
+      {editing && <SetupsPanel boss={runs} onClose={() => setEditing(false)} />}
     </section>
   );
 }

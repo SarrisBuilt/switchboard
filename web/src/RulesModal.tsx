@@ -1,8 +1,8 @@
 // The rules Gemini's and Codex's chats start with, each boss's on its own sheet: what their sources would give now, how the sheet on disk differs from that, and what a
-// saved setup adds after it. Never on a locked phone: it closes, and what it had loaded goes with it.
+// saved setup adds after it.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { loadRulesPreview, refreshHealthRules, toast, type RulesPreview, type SheetBoss } from './store';
-import { Modal, useShutOnLock } from './ui';
+import { Modal } from './ui';
 import { diffLines } from './diff';
 import { DEFAULT_NAMES, nameOf, type Boss } from './called';
 import { baseName, setupNote, withSetup } from './rules-view';
@@ -15,7 +15,6 @@ const chars = (n: number) => `${n.toLocaleString()} characters`;
 /** `initialBoss`: whose sheet it opens on; else the setup's own boss, or Gemini. */
 export function RulesModal({ onClose, extra = null, initialBoss }: { onClose: () => void; extra?: SetupExtra | null; initialBoss?: SheetBoss }) {
   const [boss, setBoss] = useState<SheetBoss>(initialBoss ?? (extra?.boss === 'codex' ? 'codex' : 'gemini'));
-  const shut = useShutOnLock(onClose);
   const [preview, setPreview] = useState<RulesPreview | null>(null);
   const [error, setError] = useState('');
   const [picked, setPicked] = useState<'diff' | 'full' | null>(null); // a tab chosen by hand stays
@@ -25,13 +24,11 @@ export function RulesModal({ onClose, extra = null, initialBoss }: { onClose: ()
     const n = ++asked.current; // a later reading outdates this one
     try {
       const p = await loadRulesPreview(boss);
-      if (n === asked.current && p) { setPreview(p); setError(''); }
+      if (n === asked.current) { setPreview(p); setError(''); }
     } catch (e) { if (n === asked.current) setError((e as Error).message); }
   };
   useEffect(() => { void load(); }, [boss]);
   const show = (b: SheetBoss) => { if (b === boss) return; asked.current++; setPreview(null); setError(''); setPicked(null); setBoss(b); };
-  useEffect(() => { if (shut) { asked.current++; setPreview(null); } }, [shut]);
-  if (shut) return null;
 
   const refresh = async () => {
     setBusy(true);

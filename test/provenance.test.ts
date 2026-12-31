@@ -318,7 +318,7 @@ test('over the real server: each message is on record before it goes out, and it
   const boss = randomUUID();
   prefs.set(boss, { created_by: 'ui', cwd: dir });
   atomicJson(statePath(dir, boss), { provider: 'gemini' });
-  engine.runtimes.set(boss, { locked: false, conn: {}, pending: new Map(), bgTasks: [], userCids: new Set(), inFlight: 0, turn: false });
+  engine.runtimes.set(boss, { conn: {}, pending: new Map(), bgTasks: [], userCids: new Set(), inFlight: 0, turn: false });
   const origin = `http://127.0.0.1:${port}`;
   const res = await fetch(`${origin}/api/crew`, { method: 'POST', headers: { origin, 'content-type': 'application/json' },
     body: JSON.stringify({ sid: boss, token: crew.crewToken(boss), tool: 'start_worker', args: { who: 'claude', task: 'Fix the parser' } }) });

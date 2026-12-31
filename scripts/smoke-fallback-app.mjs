@@ -20,7 +20,7 @@ fs.writeFileSync(path.join(dir, 'claude'), claude, { mode: 0o700 });
 fs.writeFileSync(path.join(dir, 'codex'), codex, { mode: 0o700 });
 const env = { ...process.env, SB_NO_DOTENV: '1', HOME: dir, SB_PORT: String(port), SB_DATA: path.join(dir, 'data'), SB_RUN: path.join(dir, 'run'),
   SB_CWD: cwd, SB_CLAUDE_DIR: claudeDir, SB_CLAUDE_BIN: path.join(dir, 'claude'), SB_CODEX_BIN: path.join(dir, 'codex'),
-  SB_UNIT_PREFIX: `sb-fixture-${process.pid}`, SB_CONTEXT_CMD: '', SB_USAGE_CMD: '', SB_FLEET_CMD: '', SB_PUBLIC_ORIGIN: '',
+  SB_UNIT_PREFIX: `sb-fixture-${process.pid}`, SB_CONTEXT_CMD: '', SB_USAGE_CMD: '', SB_FLEET_CMD: '',
   SOURCE: path.join(project, `${id}.jsonl`), AVAILABLE: path.join(dir, 'available'), RPC_LOG: path.join(dir, 'rpc.jsonl') };
 let daemon, ws, logs = '', rid = 0, replies = [], notices = [];
 const wait = async (fn, ms = 15000) => {

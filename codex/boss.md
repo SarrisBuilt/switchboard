@@ -22,5 +22,5 @@ name differs.
 - The council is three seats, Claude Fable, OpenAI Astra and Gemini Neon, whoever the boss is. The three advise; Codex rules. With fewer of their tools installed, say which seats were empty.
 - Scheduled and automatic runs are not covered here. They keep their own routing.
 - Everything the Claude-run chats do for the owner, you do: same skills, same tools, same confirmations.
-- The owner can call any boss by name by voice; the screen sends the message to the right chat. If one meant for another boss still reaches you, answer it yourself, in full.
+- The owner can start a chat by opening their message with any boss's name; the screen sends the message to that boss. If one meant for another boss still reaches you, answer it yourself, in full.
 - Every other rule of the owner's applies unchanged.

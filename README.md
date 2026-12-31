@@ -28,14 +28,11 @@ What sets it apart:
   read-only Claude Opus pass) reviews work independently, a 3-seat council advises on hard calls, and Claude
   quota limits automatically continue on Codex.
 - **Tap-to-answer decisions.** A reply that ends in lettered options gets a button for each.
-- **Voice that knows when to stop.** Talk, be read to, leave with "I'm done", and open a locked phone for a few
-  minutes with a spoken passcode.
 - **A starter brain in the box.** Standing rules, a constitution and a model policy for every boss, in `brain/`.
-- **A locked phone is a limited phone.** Any chat Claude or Gemini runs works from it, with a short list of tools, until it is unlocked.
 
 Clone it with `git clone https://github.com/SarrisBuilt/switchboard.git`.
 
-http://localhost:3040/ (loopback only until you set a public or tailnet address)
+http://localhost:3040/ (loopback only until you set a tailnet address)
 
 "The owner" below is the one person who uses it. Every setting is an environment variable
 (`SB_*`), and every optional part is off until its setting is there.
@@ -83,7 +80,7 @@ What a second or third one adds:
 - **Claude**: isolated coding workers beside a Gemini chat, terminal sessions, and counsel for a Codex chat (through
   `SB_CLAUDE_BRIDGE`).
 - **Codex**: reviews and fact checks by another model family, and Claude chats that carry on when a Claude limit is used up.
-- **Gemini**: a boss with worker chats and heartbeats, and one that answers a locked phone (Claude does too; Codex cannot).
+- **Gemini**: a boss with worker chats and heartbeats.
 - **All three**: the full council. With fewer, the seats whose tool is missing are named as empty.
 
 The small judges (auto-pick, the progress reading, the filer) need no Claude either: where their own tool is not
@@ -139,8 +136,7 @@ The three bosses:
 | Setting | Default | What it does |
 |---|---|---|
 | `SB_DEFAULT_BOSS` | `claude` | Who runs new chats (`claude`, `gemini` or `codex`) until the switch on the page is first used |
-| `SB_CLAUDE_NAME`, `SB_GEMINI_NAME`, `SB_CODEX_NAME` | `Claude`, `Gemini`, `Codex` | What each boss is called: on the switch, on the badges (their initials), in the chatting groups, and by voice. All three must differ |
-| `SB_CLAUDE_HEARD`, `SB_GEMINI_HEARD`, `SB_CODEX_HEARD` | built in for the default names | Other spellings speech to text gives those names, `clod cloud*`. One ending in `*` counts only with a pause after it, and a `-` stands for a space too |
+| `SB_CLAUDE_NAME`, `SB_GEMINI_NAME`, `SB_CODEX_NAME` | `Claude`, `Gemini`, `Codex` | What each boss is called: on the switch, on the badges (their initials), and in the chatting groups. All three must differ |
 | `SB_GEMINI_BIN`, `SB_GEMINI_MODEL` | `~/.local/bin/agy`, `gemini-4-neon-high` | The tool and model that run a Gemini chat |
 | `SB_GEMINI_RULES` | `~/.config/switchboard/gemini-rules.md` | The rule sheet a Gemini chat is given. Write it with `node scripts/gemini-rules.mjs`: it joins `gemini/boss.md`, `gemini/tools.md` and your `~/.claude/CLAUDE.md`. The health panel shows when it is out of date and rewrites it |
 | `SB_CODEX_BIN`, `SB_CODEX_MODEL` | `~/.local/bin/codex`, `gpt-6-astra` | The tool and model that run a Codex chat. `SB_CODEX_MODEL` is also what Codex runs on when it stands in for Claude (empty = Codex's own default there) |
@@ -182,13 +178,8 @@ Hooks of your own. Unset, or naming a file that is not there, they do nothing:
 | Setting | What it does |
 |---|---|
 | `SB_PERSONA_HOOK` | An executable that gives the chats a personality. The contract is at the top of `server/persona.ts`. The Swear button shows only with it |
-| `SB_ROUTINE_SCRIPT`, `SB_ROUTINE_DIR` | A script to run once a reply has been heard to its end (`server/afterspeech.ts`) |
-| `SB_LOCKED_MCP`, `SB_LOCKED_ROUTINES` | The only tool servers a chat has while it answers a locked phone (a Claude `--mcp-config` file), and a text of routines for it |
 
-The spoken passcode has no setting and no default: it is off until you set one (see Locked phone below).
-
-Away from this computer: `SB_PUBLIC_ORIGIN` (a public address, with passkeys; needs HTTPS in front) or
-`SB_TAILNET_HOST` with `SB_OWNER`. Unset, only this computer gets in. The rest of the settings are in
+Away from this computer: `SB_TAILNET_HOST` with `SB_OWNER` (behind `tailscale serve`). Unset, only this computer gets in. The rest of the settings are in
 `server/config.ts`, each with a note.
 
 ## Bundled Starter Brain (`brain/`)
@@ -239,7 +230,7 @@ environment Switchboard starts with or in `.env`, and restart it:
 | Setting | What the policy is asked | When it is missing or fails |
 |---|---|---|
 | `SB_POLICY_RESOLVER` | `stage executor`: a new worker's model and effort | No new worker is created |
-| `SB_ROUTER_CMD` | `mechanical chat_router`: the judge behind auto-pick | A Claude chat keeps the model it is on (a spoken message still gets its floor); a Gemini or Codex chat gets a safe level |
+| `SB_ROUTER_CMD` | `mechanical chat_router`: the judge behind auto-pick | A Claude chat keeps the model it is on; a Gemini or Codex chat gets a safe level |
 | `SB_PROGRESS_CMD` | `mechanical chat_progress`: the reader of quiet chats | The chat is left unjudged and tried again later, a few times |
 | `SB_FILING_CMD` | `mechanical chat_filer`: the reader that files new chats | The chat stays where it is and is tried again later, a few times |
 
@@ -267,30 +258,26 @@ failing for all four: the resolver then prints its errors and no route. About th
   message resumes them.
 - **Bosses**: the switch at the bottom of the list ("New chats go to") decides who runs every chat made from
   then on. Claude-run chats are amber, Gemini-run ones blue, Codex-run ones green, and a chat keeps its boss for good. A message
-  that starts a chat and opens with a boss's name goes to that boss, typed or spoken. Gemini
+  that starts a chat and opens with a boss's name goes to that boss (`web/src/called.ts`). Gemini
   chats run through Google's `agy acp` (`server/provider.ts`) and get tools of their own: saved
   setups, up to six Claude workers that open in a drawer beside the chat, and heartbeats
   (`server/crew.ts`, `scripts/boss-mcp.mjs`). Codex chats run through `codex app-server` on a ChatGPT sign-in, with
-  Claude as counsel where `SB_CLAUDE_BRIDGE` is set; permissions change between replies, there is no plan mode, and a locked
-  phone never gets one. A Claude chat that Codex only carries on while a Claude limit is used up is still
-  Claude's, and goes back. Said aloud, a boss's name sends the words to a chat of
-  that boss, and one sentence can call two or three (`web/src/called.ts`). **All | Gemini | Claude | Codex** above the list
+  Claude as counsel where `SB_CLAUDE_BRIDGE` is set; permissions change between replies and there is no plan mode. A Claude chat that Codex only carries on while a Claude limit is used up is still
+  Claude's, and goes back. **All | Gemini | Claude | Codex** above the list
   shows one boss's chats, with their workers, over any view or search; it never changes what a bulk action
   touches (`web/src/boss-filter.ts`).
 - **Auto-pick**: with `SB_ROUTER_CMD` set, a judge reads each message with a little of what came before and
   rates it. In a Claude chat that becomes a model and effort. A Gemini chat stays on Neon, so its prompt cache
   holds, and gets a thinking level: `low`, `medium`, `high` or `xhigh`. A Codex chat stays on its model the same
   way and gets a reasoning effort. A one-word approval ("yes", "go ahead")
-  never lowers what the chat was running at. When the judge cannot say, a Gemini or Codex chat gets at least `high` for a
-  typed message and `medium` for a spoken one. A small spoken command ("turn the lights off", "set a timer") in
-  either is known by its words and skips the judge. Anything you pick by hand stays fixed
+  never lowers what the chat was running at. When the judge cannot say, a Gemini or Codex chat gets at least `high`. Anything you pick by hand stays fixed
   (`server/router.ts`).
 - **Decision cards**: when a reply asks you something with lettered options, `- **A. Do it.** detail`, each
   option is a button under it, the recommended one marked. A tap sends that letter into the chat, once: a question
   already answered, or replaced by a newer one, takes no second letter, on any screen or after a restart, and
   one that may or may not have arrived is never sent again. It pairs with the decision layout in
   `brain/rules/CLAUDE.template.md` (`web/src/decision-options.ts`, `server/answer.ts`).
-- **The line to the page**: one WebSocket, compressed for a slow phone. A page back from sleep asks whether its
+- **The line to the page**: one WebSocket, compressed on the wire. A page back from sleep asks whether its
   line still works, takes only the answer to that very question, and connects again when none comes; what it
   was sending goes again under the same ids, so nothing arrives twice.
 - **Workers**: a worker is Claude with coding tools only (files, search, web, subagents, plan mode, Bash)
@@ -325,41 +312,6 @@ failing for all four: the resolver then prints its errors and no route. About th
   it with its own tools. The conversation turns those lines back into cards that download
   the file (`GET /api/files/...`, always a download). `server/files.ts`, `test/files.test.ts`.
   Files are never deleted automatically.
-- **Voice**: the mic in the message box (shown when `SB_VOICE_KEY_FILE`, default
-  `~/.config/switchboard/elevenlabs.env`, holds `ELEVENLABS_API_KEY=` and a voice is set). Tap, speak, and it sends
-  when you pause (1.8 s quiet after speech; tap to send now, x to cancel). The recording is
-  written down by ElevenLabs (`POST /api/voice/transcribe`), sent with a one-line note saying it
-  came by voice, and when the turn that answers it ends (the daemon broadcasts `turn` with the
-  message ids and Claude's final text) that text is read aloud: markdown, code and tables taken
-  out, cut near 700 characters (`speakable` in `server/voice.ts`). `POST /api/voice/speak` returns
-  a single-use id kept 5 minutes; `GET /api/voice/audio/<id>` streams the mp3 as it is made.
-  Voice per device under Phone and other devices. A headset tap (media play) starts talking and
-  pause stops a reply, while the app is in front. Speaking again always wins over a reply.
-  In a phone app that passes headset taps on, 2 taps send what is being said or hush a reply, and 3 open
-  a new chat that listens. A push-to-talk key of your own on this computer can ask `/api/voice/viewing`
-  which chat is open and who runs it, and `/api/voice/route` which chat each part of what was said is for
-  and who answers it.
-  Keep talking (the loop button beside the mic, per device): after each reply has been read the
-  mic opens again by itself in the same chat. Mute/Unmute (shown while keep talking is on) shuts
-  the mic and keeps it shut, nothing sent, replies still read; Unmute or a tap on the mic listens
-  again. In keep talking 30 s without speech mutes (10 s ends a single recording). No voice is
-  built in: `SB_CLAUDE_VOICE_ID`, `SB_GEMINI_VOICE_ID` and `SB_CODEX_VOICE_ID` give each boss one (any stands in
-  for the others), and `SB_VOICES` offers more, a JSON list of
-  `{"id","name","note","model","tag","settings"}` where `tag` is a spoken-style direction.
-  Home-screen button: the installed app's shortcut "Talk" (manifest `shortcuts`) opens
-  `/talk`: a new chat, keep talking on and the mic open without a tap (an installed app may play and record
-  without one).
-  Leaving: "I'm done", "bye", "close" or "back to music", when that is all you say, ends voice at once. Nothing is
-  sent, a reply still on its way stays on screen, and the music goes on. In a phone app, 2 headset taps with
-  nothing going on do the same.
-  Sounds in a phone app: a soft note twice when the mic can be opened, two rising when it is on, two falling
-  when it has closed with something recorded, and two quick high ones when your words have arrived. A line above
-  the message box says who is listening, thinking or speaking.
-  `server/voice.ts`, `web/src/voice.ts`, `test/voice.test.ts`.
-- **Alerts**: a device that switches them on (Phone and other devices) is told when a
-  session finishes, needs an answer or stops with an error, also with the app closed. Web
-  Push from `server/push.ts` (standard library only), shown by `web/public/sw.js`. The text
-  is encrypted for that one browser; a device that signs out or is removed gets no more.
 - **Background at start**: with `SB_CONTEXT_CMD` set to a command of your own (`list` prints
   `{"label":"Client","items":[{"id","name"}]}`, `get <id>` prints text), New session offers
   that list. The pick is fixed for the session. Its text is saved under `context/` beside
@@ -370,38 +322,6 @@ failing for all four: the resolver then prints its errors and no route. About th
   attached, or the session already started with it. Opening the link starts nothing.
   A task board can link each of its tasks this way (`task:<id>`). A link opened on this computer for
   such an id may also name the chat's boss.
-- **Phone app** (optional, not included): an Android WebView of this site that offers the page
-  `window.SwitchboardPhone` can forward the phone's message alerts, hold the mic button, and say when
-  the phone is locked (`server/inbox.ts`, `web/src/store.ts`). `SB_ANDROID_PACKAGE`
-  and `SB_ANDROID_CERT_SHA256` let the app sign in with the same passkeys.
-  With the app closed, its background service can keep the **phone link** open: a long poll on
-  `GET /api/link`, answered with `POST /api/link/answer`, both signed in as that phone. The header
-  `X-Switchboard-Link-Caps` names what the app answers there (`messages,contacts,reply,sms,call,status,setting,navigate,open_app,notifications,here`); a
-  request it did not name goes to its open page or is refused. Each request carries how long it is
-  good for and is handed over once, and a reply or text whose answer never came is reported as
-  unclear, never sent again. A command of your own on this computer reads and replies through
-  `/api/inbox`, places a call to a number it looked up, and uses the phone's own controls: status, a few
-  settings, directions, opening an app, and its notifications. The messages are written down in
-  `test/fixtures/link-protocol.json`.
-- **Locked phone**: being locked belongs to the phone, not to a chat. While a sign-in's phone is locked, its page
-  can read every chat and talk to any Claude or Gemini runs, and changes nothing else. What it says runs in a process with
-  only the tools in `SB_LOCKED_MCP`: no commands, files or search. The next message from an unlocked page starts
-  the same chat again with everything. A chat that is at work is never swapped under its work, and Codex never
-  answers a locked phone, having no way to run without commands: not in a chat it runs, not in one it only stands in
-  on, and a new chat for it is refused before anything of it is made.
-- **Spoken passcode** (off until you set one): under Phone and other devices, or
-  `node scripts/voice-passcode.mjs set [--ttl <minutes>]`, which reads it from stdin. Then "unlock" and the
-  passcode, said to a locked phone's page, opens it for that many minutes (10 by default, 60 at most); "lock", Lock
-  now, the phone reporting in, or a changed passcode ends it. Only a salted scrypt hash is kept. What you said is
-  never stored, logged, shown or sent to a chat here, but like all speech it goes to ElevenLabs to be written down. Three wrong tries from one sign-in, or ten from all, shut it
-  for 5 minutes. It works only for a signed-in phone on the public address, and it is a convenience, not a second
-  factor: whoever overhears it and holds that phone can use it. `clear` turns it off, `status` says which.
-  To let a locked chat ask for it and carry on by itself once you have said it, name the tool
-  server `phone` in the `SB_LOCKED_MCP` file:
-
-      { "mcpServers": { "phone": { "command": "node", "args": ["/absolute/path/to/switchboard/scripts/unlock-mcp.mjs"] } } }
-
-  (`server/voice-passcode.ts`, `web/src/spoken.ts`).
 - **Titles**: a session started here gets its title from Claude after its first reply (the
   `generate_session_title` request Claude's own SDK uses; Claude saves it in the transcript).
   Until then, and for a session nobody named, the list shows a short form of the first prompt:
@@ -429,7 +349,7 @@ failing for all four: the resolver then prints its errors and no route. About th
   while a Claude limit is used up, a part of the hub that failed three times in a row, a Gemini or Codex rule sheet that
   is missing or older than `~/.claude/CLAUDE.md` and `gemini/` or `codex/`), what still has to be delivered with a Retry now, and each part's
   state. Refresh rewrites that sheet; Inspect shows it whole, and line by line what a Refresh would
-  change. Pushed live, and never sent to a locked phone (`server/health.ts`, `server/gemini-rules.ts`).
+  change. Pushed live (`server/health.ts`, `server/gemini-rules.ts`).
 - **Fleet**: with `SB_FLEET_CMD` set to a command of your own, the list gets a Fleet entry
   (how many jobs are failing, how much waits on you) and a screen behind it: what your other
   agent systems and timed jobs did in the last 7 days. What failed and what waits on you come
@@ -460,16 +380,15 @@ failing for all four: the resolver then prints its errors and no route. About th
 - **Take over**: only when the terminal copy is idle. It checks the pid, start time and
   owner, sends SIGTERM, waits for exit, then resumes here. **Open in terminal** does the
   reverse in a new terminal tab (`SB_TERMINAL`; the default is under Set up).
-- **Security**: every session can run anything, so the server binds 127.0.0.1, checks the
-  Host header, requires an exact Origin on every write and on the WebSocket, and refuses
-  proxied requests unless they carry the owner's Tailscale login (tailnet is off until
-  `SB_TAILNET_HOST` and `SB_OWNER` are set) or, on the public address, a passkey session (off until
-  `SB_PUBLIC_ORIGIN` is set).
+- **Security**: every session can run anything, so the server binds 127.0.0.1, requires an exact
+  Host header and an exact Origin on every write and on the WebSocket, and refuses
+  proxied requests unless they carry the exact configured tailnet Host and the owner's Tailscale login
+  (tailnet is off until `SB_TAILNET_HOST` and `SB_OWNER` are set).
 
 ## Commands
 
     npm run build        # web UI into web/dist (the daemon serves it)
-    npm test             # transcript adapter, pairing, search, grouping, branch placement, alert, background and usage fixtures
+    npm test             # transcript adapter, routing, security gate, search, grouping, branch placement, background and usage fixtures
     npm run test:brain   # the bundled brain: the model policy, its resolver and the installer
     npm run typecheck     # the server; the page: npx tsc --noEmit -p web/tsconfig.json
     npm run setup -- --check               # what is installed, and how sessions run here
@@ -528,9 +447,9 @@ Verification:
 
 ## What is not included
 
-Home-control, music or phone scripts, a CRM, a native phone app (`window.SwitchboardPhone` is the browser bridge
-contract), domain playbooks, and live API keys or OAuth tokens. All external accounts (`claude`, `agy`, `codex`,
-Google OAuth, Asana PAT, ElevenLabs) are set up locally by the operator.
+Home-control, music or phone services (native phone companion bridge, passkeys, Web Push, voice), a CRM,
+domain playbooks, and live API keys or OAuth tokens. All external accounts (`claude`, `agy`, `codex`,
+Google OAuth, Asana PAT) are set up locally by the operator.
 
 ## License
 

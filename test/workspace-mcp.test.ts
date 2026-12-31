@@ -1,5 +1,5 @@
 // Who gets the Google and Asana tools (server/crew.ts workspaceServers, server/provider.ts acpServers): a chat Gemini
-// runs, never a locked phone chat, a worker, or a chat Claude or Codex runs, and no credential travels with them.
+// runs, never a worker, or a chat Claude or Codex runs, and no credential travels with them.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -24,24 +24,21 @@ const chat = (id: string, provider: 'claude' | 'codex' | 'gemini', workerOf?: st
 };
 const names = (list: { name: string }[]) => list.map((s) => s.name);
 
-test('eligibility: Gemini, started on the hub, not locked, not a worker', () => {
+test('eligibility: Gemini, started on the hub, not a worker', () => {
   const ui = { created_by: 'ui', worker_of: null };
-  assert.equal(crew.workspaceEligible('gemini', null, ui), true);
-  assert.equal(crew.workspaceEligible('gemini', 'bypassPermissions', ui), true);
-  assert.equal(crew.workspaceEligible('gemini', 'locked', ui), false);
-  assert.equal(crew.workspaceEligible('gemini', null, { created_by: 'ui', worker_of: 'boss-chat' }), false);
-  assert.equal(crew.workspaceEligible('claude', null, ui), false);
-  assert.equal(crew.workspaceEligible('codex', null, ui), false, 'Codex standing in for Claude');
-  assert.equal(crew.workspaceEligible('codex', null, ui, 'claude'), false, 'the same, said outright');
-  assert.equal(crew.workspaceEligible('codex', null, ui, 'codex'), true, 'Codex as the boss');
-  assert.equal(crew.workspaceEligible('codex', 'locked', ui, 'codex'), false);
-  assert.equal(crew.workspaceEligible('codex', null, { created_by: 'ui', worker_of: 'x' }, 'codex'), false);
-  assert.equal(crew.workspaceEligible('gemini', null, undefined), false, 'no prefs row: unknown provenance');
-  assert.equal(crew.workspaceEligible('gemini', null, { created_by: null, worker_of: null }), false, 'no maker recorded');
-  assert.equal(crew.workspaceEligible('gemini', null, { created_by: 'robot', worker_of: null }), false, 'another maker');
+  assert.equal(crew.workspaceEligible('gemini', ui), true);
+  assert.equal(crew.workspaceEligible('gemini', { created_by: 'ui', worker_of: 'boss-chat' }), false);
+  assert.equal(crew.workspaceEligible('claude', ui), false);
+  assert.equal(crew.workspaceEligible('codex', ui), false, 'Codex standing in for Claude');
+  assert.equal(crew.workspaceEligible('codex', ui, 'claude'), false, 'the same, said outright');
+  assert.equal(crew.workspaceEligible('codex', ui, 'codex'), true, 'Codex as the boss');
+  assert.equal(crew.workspaceEligible('codex', { created_by: 'ui', worker_of: 'x' }, 'codex'), false);
+  assert.equal(crew.workspaceEligible('gemini', undefined), false, 'no prefs row: unknown provenance');
+  assert.equal(crew.workspaceEligible('gemini', { created_by: null, worker_of: null }), false, 'no maker recorded');
+  assert.equal(crew.workspaceEligible('gemini', { created_by: 'robot', worker_of: null }), false, 'another maker');
 });
 
-test('a Gemini chat gets google and asana; locked, worker, Claude and Codex chats get none, on every launch', () => {
+test('a Gemini chat gets google and asana; worker, Claude and Codex chats get none, on every launch', () => {
   const gemini = chat('11111111-1111-4111-8111-111111111111', 'gemini');
   const worker = chat('22222222-2222-4222-8222-222222222222', 'gemini', gemini);
   const claude = chat('33333333-3333-4333-8333-333333333333', 'claude');
@@ -52,27 +49,25 @@ test('a Gemini chat gets google and asana; locked, worker, Claude and Codex chat
   const unknown = chat('77777777-7777-4777-8777-777777777777', 'gemini', undefined, null); // Gemini, but no prefs row
   const other = chat('88888888-8888-4888-8888-888888888888', 'gemini', undefined, 'robot');
 
-  const got = crew.workspaceServers(gemini, 'bypassPermissions');
+  const got = crew.workspaceServers(gemini);
   assert.deepEqual(names(got), ['google', 'asana']);
   assert.deepEqual(got.map((s) => s.args), [[config.googleMcp], [config.asanaMcp]]);
   assert.ok(got.every((s) => s.command === config.nodeBin));
   assert.ok(fs.existsSync(config.googleMcp) && fs.existsSync(config.asanaMcp), 'the default scripts are the ones in this repo');
 
   for (let launch = 0; launch < 2; launch++) { // a resumed chat is decided again, the same way
-    assert.deepEqual(crew.workspaceServers(gemini, 'locked'), [], 'locked phone chat');
-    assert.deepEqual(crew.workspaceServers(worker, 'bypassPermissions'), [], 'worker');
-    assert.deepEqual(crew.workspaceServers(worker, null), [], 'worker, any mode');
-    assert.deepEqual(crew.workspaceServers(claude, 'bypassPermissions'), [], 'Claude chat');
-    assert.deepEqual(crew.workspaceServers(codex, 'bypassPermissions'), [], 'Codex fallback');
-    assert.deepEqual(names(crew.workspaceServers(codexBoss, 'bypassPermissions')), ['google', 'asana'], 'a chat Codex runs');
-    assert.deepEqual(crew.workspaceServers(codexBoss, 'locked'), []);
-    assert.deepEqual(crew.workspaceServers(fresh, null), [], 'no provider state');
-    assert.deepEqual(crew.workspaceServers(unknown, null), [], 'no prefs row');
-    assert.deepEqual(crew.workspaceServers(other, null), [], 'unknown maker');
+    assert.deepEqual(names(crew.workspaceServers(gemini)), ['google', 'asana'], 'the same again');
+    assert.deepEqual(crew.workspaceServers(worker), [], 'worker');
+    assert.deepEqual(crew.workspaceServers(claude), [], 'Claude chat');
+    assert.deepEqual(crew.workspaceServers(codex), [], 'Codex fallback');
+    assert.deepEqual(names(crew.workspaceServers(codexBoss)), ['google', 'asana'], 'a chat Codex runs');
+    assert.deepEqual(crew.workspaceServers(fresh), [], 'no provider state');
+    assert.deepEqual(crew.workspaceServers(unknown), [], 'no prefs row');
+    assert.deepEqual(crew.workspaceServers(other), [], 'unknown maker');
   }
   // A Gemini chat that falls back to Claude loses them at its next launch.
   chat(gemini, 'claude');
-  assert.deepEqual(crew.workspaceServers(gemini, null), []);
+  assert.deepEqual(crew.workspaceServers(gemini), []);
   chat(gemini, 'gemini');
 });
 
@@ -83,15 +78,15 @@ test('an empty script path turns a server off; calendar settings ride along, cre
     config.asanaMcp = '';
     config.gcalOwner = 'owner@example.com';
     config.gcalCalendars = '[{"id":"primary"}]';
-    const got = crew.workspaceServers(id, null);
+    const got = crew.workspaceServers(id);
     assert.deepEqual(names(got), ['google']);
     assert.deepEqual(got[0].env, { SB_GCAL_OWNER: 'owner@example.com', SB_GCAL_CALENDARS: '[{"id":"primary"}]' });
     config.gcalProtected = 'employer.example'; config.googleFiles = { SB_GOOGLE_CLIENT_SECRET: '', SB_GOOGLE_TOKEN: '/keys/token.json' };
-    assert.deepEqual(crew.workspaceServers(id, null)[0].env, { SB_GOOGLE_TOKEN: '/keys/token.json', SB_GCAL_OWNER: 'owner@example.com', SB_GCAL_CALENDARS: '[{"id":"primary"}]', SB_GCAL_PROTECTED: 'employer.example' }, 'where the sign-in file is, never what is in it');
+    assert.deepEqual(crew.workspaceServers(id)[0].env, { SB_GOOGLE_TOKEN: '/keys/token.json', SB_GCAL_OWNER: 'owner@example.com', SB_GCAL_CALENDARS: '[{"id":"primary"}]', SB_GCAL_PROTECTED: 'employer.example' }, 'where the sign-in file is, never what is in it');
     config.googleMcp = '';
-    assert.deepEqual(crew.workspaceServers(id, null), []);
+    assert.deepEqual(crew.workspaceServers(id), []);
   } finally { Object.assign(config, saved); }
-  const env = JSON.stringify(crew.workspaceServers(id, null)).replaceAll(path.resolve(import.meta.dirname, '..'), ''); // wherever the checkout is
+  const env = JSON.stringify(crew.workspaceServers(id)).replaceAll(path.resolve(import.meta.dirname, '..'), ''); // wherever the checkout is
   assert.ok(!/TOKEN|SECRET|PAT|refresh|access_token/i.test(env), env);
 });
 
@@ -104,7 +99,7 @@ test('acpServers adds the workspace servers it is given, skips a missing script,
     assert.deepEqual(out, [
       { name: 'google', command: process.execPath, args: [config.googleMcp], env: [{ name: 'SB_GCAL_OWNER', value: 'owner@example.com' }] },
       { name: 'asana', command: process.execPath, args: [config.asanaMcp], env: [] }]);
-    assert.deepEqual(acpServers(home, home, {}, '', 'claude'), [], 'none when not given (a locked chat, a worker, a Claude chat)');
+    assert.deepEqual(acpServers(home, home, {}, '', 'claude'), [], 'none when not given (a worker, a Claude chat)');
     assert.deepEqual(names(acpServers(home, home, {}, '', 'claude', undefined, null, [{ ...ws[0], args: [path.join(home, 'gone.mjs')] }])), [], 'a missing script is skipped');
     // Google and Asana set up for Claude (by name, or by script under another name, at user, project or folder level).
     fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ mcpServers: { google: { command: 'other-google' }, ASANA: { command: 'npx', args: ['asana'] }, hue: { command: 'hue' },
@@ -138,17 +133,10 @@ test('the launch passes them only inside the Gemini branch, and the Gemini runne
   assert.ok(at > 0, 'the Gemini branch is where it was');
   const branch = engine.slice(at);
   const geminiCfg = branch.slice(0, branch.indexOf(": {}) };\n}"));
-  assert.match(engine, /const locked = launch\.mode === LOCKED;/);
-  assert.match(geminiCfg, /workspace: crew\.workspaceServers\(id, launch\.mode\)/);
+  assert.match(geminiCfg, /workspace: crew\.workspaceServers\(id\)/);
   // The Codex branch is the one other place, and what it may have is decided by the same function.
-  assert.match(engine.slice(engine.indexOf("...(chatBoss === 'codex' ? { codex:")), /workspace: crew\.workspaceServers\(id, launch\.mode\)/);
+  assert.match(engine.slice(engine.indexOf("...(chatBoss === 'codex' ? { codex:")), /workspace: crew\.workspaceServers\(id\)/);
   assert.equal(engine.match(/crew\.workspaceServers\(/g)?.length, 2, 'nowhere else');
-  // A chat started on the locked phone: its own short list, spelled out, with no way in for anything else.
-  const locked = geminiCfg.match(/gemini: locked \? (\{[^{}]*\})\s*: \{/)?.[1];
-  assert.ok(locked, 'locked and unlocked are told apart first');
-  for (const none of [/rules: ''/, /bridge: ''/, /council: null/, /workspace: \[\]/, /extra: ''/]) assert.match(locked, none);
-  assert.match(locked, /locked: true, lockedMcp: config\.lockedMcp/);
-  assert.doesNotMatch(locked, /crew:|crewToken|bossMcp|setup_prompt|geminiRules|claudeBridge|\.\.\./);
   const provider = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'server', 'provider.ts'), 'utf8');
   assert.match(provider, /acpServers\([^)]*g\.council, g\.workspace\)/);
 });

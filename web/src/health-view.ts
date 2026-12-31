@@ -23,7 +23,7 @@ export const subsystemName = (name: string): string => SUBSYSTEM_LABEL[name] ?? 
 
 const many = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
-/** The strip's one line: what is wrong first, else what is going on. Null = no reading (none yet, or the phone is locked). */
+/** The strip's one line: what is wrong first, else what is going on. Null = no reading (none yet). */
 export function stripSummary(health: HealthSnapshot | null): { tone: 'ready' | 'warn' | 'error'; primary: string; secondary: string } | null {
   if (!health) return null;
   if (health.state !== 'ready') {

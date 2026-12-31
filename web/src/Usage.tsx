@@ -119,12 +119,6 @@ export function UsagePanel({ onClose }: { onClose: () => void }) {
         </Section>
       )}
 
-      {data?.phone && (
-        <Section title="Phone">
-          <Meter label="New texts and calls from the phone" value={`${data.phone.used} of ${data.phone.limit} in the last 24 hours`} pct={Math.round((data.phone.used / data.phone.limit) * 100)}
-            sub={data.phone.days ? `Typical: ${amount(Math.round(data.phone.perDay * 10) / 10)} a day over the last ${data.phone.days} ${data.phone.days === 1 ? 'day' : 'days'}` : 'None yet'} />
-        </Section>
-      )}
 
       <div className="mt-4 flex items-center justify-between gap-3 border-t border-line pt-3 text-xs">
         <span className="text-faint" aria-live="polite">{state === 'loading' ? 'Reading…' : state === 'failed' ? 'Could not be read just now.' : Number.isFinite(readAt) ? `Read ${dayTime(readAt)}` : ''}</span>

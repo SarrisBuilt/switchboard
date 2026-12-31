@@ -5,10 +5,9 @@ import { Engine } from './engine.ts';
 import { Catalog } from './catalog.ts';
 import { Ownership } from './ownership.ts';
 import { startServer } from './http.ts';
-import { alertAll } from './push.ts';
 import { sweep, SWEEP_MS } from './progress.ts';
 import { start as startFiling } from './filing.ts';
-import { meta, voiceGroup } from './db.ts';
+import { meta, chatGroup } from './db.ts';
 import { backfillDueOrigins } from './crew.ts';
 import { Effects } from './effects.ts';
 import { HealthBoard, FailureCounter, type HealthEntry } from './health.ts';
@@ -35,8 +34,8 @@ registry.start();
 await engine.recover();
 await catalog.start();
 await backfillDueOrigins(catalog);
-voiceGroup('gemini'); // Gemini's chatting group sits beside Claude's from the start; made once, never twice
-if (isRunnable(config.codexBin)) voiceGroup('codex'); // Codex's too where Codex is installed; elsewhere it is made with its first chat
+chatGroup('gemini'); // Gemini's chatting group sits beside Claude's from the start; made once, never twice
+if (isRunnable(config.codexBin)) chatGroup('codex'); // Codex's too where Codex is installed; elsewhere it is made with its first chat
 const effects = new Effects(undefined, health);
 // The rule sheet new Gemini chats start with: read again at every tick, and rewritten from the System health panel.
 const rulesEntry = health.claim('rules');
@@ -51,10 +50,6 @@ codexRules.syncRules();
 const retryHealth = health.claim('worker_retries', { state: 'ready', detail: 'Idle', at: Date.now() });
 healthEntries.push(retryHealth);
 const server = startServer(catalog, engine, ownership, effects, health, { syncRules, refreshRules, previewRules, codexRules, retryHealth });
-// Alerts for devices with the app closed: a session finished, or wants an answer.
-engine.on('alert', (id: string, what: string) => {
-  alertAll({ id, title: catalog.view(id)?.title ?? 'A session', body: what }).catch((e) => console.error(`push failed: ${e.message}`));
-});
 // A session nobody named gets its title from Claude once something has been said in it.
 engine.on('said', async (id: string) => {
   await catalog.refresh(id).catch(() => {}); // the turn's lines may not have been read yet

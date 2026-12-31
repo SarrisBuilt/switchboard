@@ -1,5 +1,4 @@
-// The live socket itself: big messages go out compressed, and a page can ask whether its line still works, as long as its
-// sign-in is good (server/http.ts).
+// The live socket itself: big messages go out compressed, and a page can ask whether its line still works (server/http.ts).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -10,12 +9,9 @@ import { EventEmitter, once } from 'node:events';
 import { WebSocket } from 'ws';
 
 const port = await new Promise<number>((done) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as net.AddressInfo).port; s.close(() => done(p)); }); });
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-ws-')), PUB = 'chat.example.com';
-Object.assign(process.env, { SB_DATA: dir, SB_RUN: path.join(dir, 'run'), SB_PORT: String(port), SB_ROUTER_CMD: '', SB_PUBLIC_ORIGIN: `https://${PUB}` });
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-ws-'));
+Object.assign(process.env, { SB_DATA: dir, SB_RUN: path.join(dir, 'run'), SB_PORT: String(port), SB_ROUTER_CMD: '' });
 const { startServer } = await import('../server/http.ts');
-const { authDb } = await import('../server/db.ts');
-const { config } = await import('../server/config.ts');
-const auth = await import('../server/auth.ts');
 
 const long = Array.from({ length: 400 }, (_, i) => ({ id: `s${i}`, title: `Chat ${i}`, firstPrompt: 'Please look at the numbers. '.repeat(20), lastPrompt: 'And once more. '.repeat(20), archived: i % 2 === 0 }));
 const catalog = Object.assign(new EventEmitter(), { list: () => long, open() { return null; }, close() {}, conv: async () => null, view: () => null, transcriptPath: () => null, touch() {}, cutFor: () => null, viewing: () => false });
@@ -53,18 +49,5 @@ test('the socket', async (t) => {
     p.ws.send(JSON.stringify({ t: 'ping', rid: 7 }));
     assert.deepEqual(await p.got('res'), { t: 'res', rid: 7, ok: true, pong: true });
     p.ws.close();
-  });
-
-  await t.test('a ping on a sign-in that has ended closes the line instead', async () => {
-    const hash = 'b'.repeat(64);
-    authDb.addPairing(hash, Date.now() + 60_000);
-    const cookie = `${config.cookieName}=${auth.storePairing(hash, { id: 'phone', publicKey: new Uint8Array([1]), counter: 0 }, 'Phone', { ip: 't', ua: 't' })}`;
-    const p = await page({ origin: `https://${PUB}`, headers: { host: PUB, cookie } });
-    p.ws.send(JSON.stringify({ t: 'ping', rid: 1 }));
-    assert.equal((await p.got('res')).pong, true, 'while it is good');
-    authDb.revokeCredential('phone'); // behind the hub's back: only the check on the command itself can see it
-    const closed = once(p.ws, 'close');
-    p.ws.send(JSON.stringify({ t: 'ping', rid: 2 }));
-    assert.equal((await closed)[0], 4401);
   });
 });

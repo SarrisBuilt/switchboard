@@ -3,7 +3,6 @@ import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { useStore, dismiss, undo, toast, type Session, type Group } from './store';
-import { shouldShutOnLock } from './lock-guard';
 import type { Word } from './status';
 import type { CrewFlag } from './drawer';
 import { BOSSES, chatBoss, nameOf, type Boss } from './called';
@@ -17,10 +16,6 @@ const PATHS: Record<string, string> = {
   archive: 'M4 7h16v13H4zM3 4h18v3H3zM10 11h4',
   terminal: 'M4 5h16v14H4zM7 9l3 3-3 3M12 15h5',
   stop: 'M7 7h10v10H7z',
-  mic: 'M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3',
-  micoff: 'M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5 11a7 7 0 0 0 14 0M12 18v3M4 4l16 16',
-  loop: 'M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4M21 13v2a3 3 0 0 1-3 3H3',
-  speaker: 'M4 9h4l5-4v14l-5-4H4zM16 9a4 4 0 0 1 0 6M19 6a8 8 0 0 1 0 12',
   send: 'M5 12h13M13 6l6 6-6 6',
   image: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15 9h.01',
   clip: 'M21 11l-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8L13.2 3.2a3.7 3.7 0 0 1 5.2 5.2l-8.5 8.5a1.8 1.8 0 0 1-2.6-2.6L15 6.6',
@@ -31,7 +26,6 @@ const PATHS: Record<string, string> = {
   takeover: 'M12 4v10M8 10l4 4 4-4M5 19h14',
   power: 'M12 3v8M6.3 6.3a8 8 0 1 0 11.4 0',
   pencil: 'M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4',
-  phone: 'M8 3h8a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM11 18h2',
   lanes: 'M4 6h8M10 12h10M4 18h12',
   branch: 'M6 3v12M18 9a9 9 0 0 1-9 9M21 6a3 3 0 1 1-6 0 3 3 0 0 1 6 0M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0',
 };
@@ -69,7 +63,7 @@ export function Emblem({ size, className = '', ...mark }: { size: number; live?:
 const HUES = [255, 300, 350, 50, 205, 125, 90, 20];
 /** A group's colour, for .gtag. It follows the group (`n`: its place among all groups ever made), never its place in the list. */
 export const hueOf = (g: Group) => ({ '--h': agentOf(g) ? AGENT[agentOf(g)!] : HUES[g.n % HUES.length] }) as CSSProperties;
-/** The bosses' voice groups wear their boss's colour and initial: orange for Claude, blue for Gemini, green for Codex. */
+/** The bosses' chatting groups wear their boss's colour and initial: orange for Claude, blue for Gemini, green for Codex. */
 const AGENT: Record<Boss, number> = { claude: 45, gemini: 260, codex: 165 };
 const agentOf = (g: Group): Boss | undefined => BOSSES.find((b) => g.name.trim().toLowerCase() === `chatting with ${nameOf(b)}`.toLowerCase());
 /** Who runs a chat; one Codex only stands in on, a Claude limit being used up, is still Claude's. A list row sets it as data-boss, so its badge, dot and highlight take that colour. */
@@ -95,8 +89,8 @@ export function CrewTag({ flag }: { flag: CrewFlag }) {
     </span>
   );
 }
-/** A voice group says no more than the badge does, so beside a chat's title only the badge shows. */
-export const isVoiceGroup = (g: Group) => !!agentOf(g);
+/** A chatting group says no more than the badge does, so beside a chat's title only the badge shows. */
+export const isChatGroup = (g: Group) => !!agentOf(g);
 /** A group's letter in its colour. */
 export function GroupTag({ g }: { g: Group }) {
   return <span className="gtag" style={hueOf(g)} title={g.name} aria-hidden="true">{[...(agentOf(g) ? nameOf(agentOf(g)!) : g.name.trim())][0]?.toUpperCase()}</span>;
@@ -167,7 +161,7 @@ export function Markdown({ text, className = '' }: { text: string; className?: s
 
 export const isTouch = () => window.matchMedia('(pointer: coarse)').matches;
 
-/** Focus-preserving execCommand fallback when navigator.clipboard is unavailable or rejected (for example non-HTTPS or WebView). */
+/** Focus-preserving execCommand fallback when navigator.clipboard is unavailable or rejected (for example over plain HTTP). */
 function fallbackCopy(text: string): boolean {
   if (typeof document === 'undefined') return false;
   const prior = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -211,16 +205,6 @@ export function useNow(everyMs = 60_000) {
     return () => { clearInterval(timer); document.removeEventListener('visibilitychange', tick); };
   }, [everyMs]);
   return now;
-}
-
-/** For a panel a locked phone may not show: closes it when the phone locks. True = draw nothing, from that very moment. */
-export function useShutOnLock(onClose: () => void): boolean {
-  const phoneLocked = useStore((s) => s.phoneLocked);
-  const lockGen = useStore((s) => s.lockGen);
-  const [opened] = useState(lockGen); // locked and unlocked again since: what it holds is from before
-  const shut = shouldShutOnLock(phoneLocked, lockGen, opened);
-  useEffect(() => { if (shut) onClose(); }, [shut]);
-  return shut;
 }
 
 /** Short messages about what just happened, some with Undo. Announced to a screen reader. */

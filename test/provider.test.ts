@@ -320,18 +320,6 @@ test('handoff omits rewound branches and private thinking', (t) => {
   assert.match(context, /Chosen answer/); assert.doesNotMatch(context, /Abandoned answer|Private reasoning/);
 });
 
-test('a chat started on the locked phone keeps its launch flags on a restart: manual mode, never skip-permissions', async (t) => {
-  const f = fixture(t, { FABLE_OUT: '1' }); const log = path.join(f.dir, 'launch.jsonl'); (f.cfg.env as Record<string, string>).LAUNCH_LOG = log;
-  f.cfg.fallback.mode = 'locked'; f.cfg.fallback.enabled = false;
-  f.cfg.args.push('--permission-mode', 'manual', '--tools', '', '--strict-mcp-config', '--model', 'fable'); fs.writeFileSync(f.cfg.env.AVAILABLE, '');
-  const { r, events } = f.start();
-  const m = user('Lights on'); r.send(JSON.stringify(m));
-  assert.equal((await waitFor(() => resultFor(events, m))).is_error, false);
-  const launches = fs.readFileSync(log, 'utf8').trim().split('\n').map(l => JSON.parse(l));
-  assert.deepEqual(launches.map(l => [l.model, l.bypass, l.mode]), [['fable', false, 'manual'], ['opus[1m]', false, 'manual']]);
-  assert.equal(f.rpc().length, 0, 'never Codex');
-});
-
 test('a Gemini chat\'s model id comes from its family and level, with the default filling what is not set', () => {
   const def = 'gemini-4-neon-high';
   assert.equal(geminiId(null, null, def), def);
@@ -646,7 +634,7 @@ test('a restarted shim knows the messages it was given before, and counts each o
   // Two messages an earlier shim had taken and not started.
   atomicJson(statePath(f.dir, f.id), { provider: 'claude', pending: [a, b] });
   const one = await liveShim(t, f);
-  assert.deepEqual([one.hello.shimVersion, one.hello.inFlight], [4, 2]);
+  assert.deepEqual([one.hello.shimVersion, one.hello.inFlight], [5, 2]);
   assert.deepEqual(await one.give(b), { ok: true, dup: true, inFlight: 2 }, 'still queued');
   assert.deepEqual(await one.give(a), { ok: true, dup: true, inFlight: 2 }, 'running');
   assert.deepEqual(await one.give(c), { ok: true, dup: false, inFlight: 3 });

@@ -84,11 +84,8 @@ function usedBytes(root: string): number {
   return total;
 }
 
-/**
- * Save one upload. The body is counted as it arrives; anything over the cap, or cut off, leaves nothing behind. Nor does one
- * that `beforeCommit` throws a FileError for: asked once the whole body is in, with no wait between it and the file's own name.
- */
-export async function save(root: string, sid: string, rawName: string, declared: number, body: Readable, beforeCommit?: () => void): Promise<Saved> {
+/** Save one upload. The body is counted as it arrives; anything over the cap, or cut off, leaves nothing behind. */
+export async function save(root: string, sid: string, rawName: string, declared: number, body: Readable): Promise<Saved> {
   if (!new RegExp(`^${SID}$`).test(sid)) throw new FileError('Bad session id');
   if (declared > MAX_FILE) throw new FileError(`Files can be up to ${fmtSize(MAX_FILE)}`);
   // A body of unknown length is held to the per-file cap, so that much is set aside for it.
@@ -111,7 +108,6 @@ export async function save(root: string, sid: string, rawName: string, declared:
   try {
     await pipeline(body, count, fs.createWriteStream(part, { mode: 0o600 }));
     if (body.readableAborted) throw new FileError('The upload was cut off');
-    beforeCommit?.();
     fs.renameSync(part, dest);
   } catch (e) {
     fs.rmSync(dir, { recursive: true, force: true });

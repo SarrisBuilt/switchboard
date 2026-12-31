@@ -9,7 +9,6 @@ import readline from 'node:readline';
 import { expandVars } from './env.ts';
 import { personaNote, type Persona } from './persona.ts';
 import { originIds } from './transcript.ts';
-import { isAllowedLockedTool, lockedAcpServers, lockedEagerDisplayName, prepareLockedGeminiEnv } from './locked-gemini.ts';
 import { Journal, atomicJson, codexModel, codexModelEfforts, fableOnlyFailure, geminiId, handoffIncomingNote, isCodexFallback, limitText, quotaFailure, readProviderState, retryTime, sessionBoss, statePath, type ProviderState } from './provider-state.ts';
 import { checkWorkerLaunch, claudeFlag, dropClaudeFlag } from './worker-policy.ts';
 
@@ -20,15 +19,13 @@ type Config = { id: string; cwd: string; bin: string; args: string[]; env: Recor
   // ids: every model id agy lists (provider-state.ts geminiId). extra: the saved setup's instruction, added after the rules.
   // crew: the boss tools' server and this chat's proof of who is calling (crew.ts); absent for a worker, which never gets them.
   gemini?: { bin: string; model: string; rules: string; bridge: string; ids?: string[]; extra?: string; crew?: { script: string; url: string; token: string }; council?: Server | null;
-    // workspace: Google and Asana (crew.ts workspaceServers), only for a chat that is neither locked nor a worker.
+    // workspace: Google and Asana (crew.ts workspaceServers), never for a worker.
     workspace?: (Server & { name: string })[];
-    // locked: this process serves the locked phone. Only the tool servers in the lockedMcp file (locked-gemini.ts), none of the above.
-    locked?: boolean; lockedMcp?: string;
     // name: what this boss is called. persona: the owner's personality hook (persona.ts), when one is set.
     name?: string; persona?: Persona };
   // Set when Codex is this chat's boss, from its first message and for good. Not to be taken for `fallback`, where Codex stands in
-  // for a Claude whose limit is used up. The fields are those of `gemini`. locked: refused, as Codex has no way to run without tools.
-  codex?: { bin: string; model: string; rules: string; bridge?: string; council?: Server | null; workspace?: (Server & { name: string })[]; extra?: string; locked?: boolean; name?: string; persona?: Persona } };
+  // for a Claude whose limit is used up. The fields are those of `gemini`.
+  codex?: { bin: string; model: string; rules: string; bridge?: string; council?: Server | null; workspace?: (Server & { name: string })[]; extra?: string; name?: string; persona?: Persona } };
 type Server = { command: string; args: string[]; env: Record<string, string> };
 type RPCWaiter = { resolve: (r: any) => void; reject: (e: Error) => void; timer: NodeJS.Timeout };
 
@@ -126,11 +123,11 @@ export function mcpConfig(home: string, cwd: string, env: Record<string, string>
 }
 
 /** A Gemini tool call under the names the chat screen already knows how to draw. */
-export function geminiTool(t: any, lockedServers: ReadonlySet<string> = new Set()): { name: string; input: any } {
+export function geminiTool(t: any): { name: string; input: any } {
   const a = t.rawInput ?? t.args ?? {};
   if (t.name === 'run_command') return { name: 'Bash', input: { command: a.CommandLine ?? t.title ?? '' } };
   if (t.name === 'call_mcp_tool') return { name: `mcp__${a.ServerName}__${a.ToolName}`, input: a.Arguments ?? {} };
-  return { name: lockedEagerDisplayName(t.name ?? '', lockedServers) ?? (t.name || t.kind || 'tool'), input: a };
+  return { name: t.name || t.kind || 'tool', input: a };
 }
 
 const CLAUDE_LIMITS = ['error_max_turns', 'error_max_budget_usd', 'error_max_structured_output_retries'];
@@ -160,8 +157,6 @@ export function claudeStopped(r: any, interrupted: boolean, abortedFallback = fa
 /** agy's word for a session its app folder does not have. */
 const missingSession = (why: string) => /not found|no such|unknown session|does not exist|invalid session/i.test(why) && !/method not found/i.test(why);
 
-/** What Gemini is told first while it answers the locked phone, under the name the owner gave it. Its limits are held by locked-gemini.ts, not by this. */
-export const lockedGeminiPrompt = (name = 'Gemini') => `You are ${name === 'Gemini' ? name : `${name} (Gemini)`} on the owner's locked phone. Use only the MCP tools provided here; never try to run commands, read or write files, search the web, or start subagents.`;
 /** Codex's word for a thread its own record does not have. */
 const missingThread = (why: string) => /no rollout found|thread not found|no such thread|unknown thread/i.test(why);
 /** What Codex is told when it takes over a chat whose Claude hit its quota. */
@@ -206,15 +201,14 @@ export class ProviderRunner extends EventEmitter {
   // Gemini turn in progress: the reply text being streamed (by agy's message id) and the tool calls not yet finished.
   private gText = { id: '', text: '' };
   private gTools = new Map<string, any>();
-  private gLast = ''; // the last reply text of the turn: what the turn's result carries (read aloud, shown in alerts)
+  private gLast = ''; // the last reply text of the turn: what the turn's result carries
   private gLoading = false; // a session being loaded replays its history as updates: not shown twice
   private gSet = ''; // the model id this agy process was last told to use ('' = not yet)
   private gMode = ''; // and the mode (default, accept-edits, plan)
   private gPlan = false; // plan mode: a live toggle on top of the chat's stored permission mode
-  // Codex turn in progress: its last words so far, what the turn's result carries (read aloud, shown in alerts).
+  // Codex turn in progress: its last words so far, what the turn's result carries.
   private cLast = '';
   private cEffort: string | null = null; // the effort this Codex process was last told: it stays with the thread until another is named
-  private gLockedServers = new Set<string>(); // a locked chat's tool servers: the only ones it may use
 
   cfg: Config;
   constructor(cfg: Config) {
@@ -340,13 +334,12 @@ export class ProviderRunner extends EventEmitter {
       args.push(own ? '--resume' : '--session-id', this.cfg.id);
     }
     // The permission mode as it stands now: the owner may have moved it since launch (plan, default...).
-    // A locked chat (launch.ts LOCKED) keeps its launch flags exactly: no mode to move to, no skip-permissions.
-    if (this.mode && this.cfg.fallback.mode !== 'locked') {
+    if (this.mode) {
       for (const f of ['--dangerously-skip-permissions', '--allow-dangerously-skip-permissions']) dropClaudeFlag(args, f, 0);
       dropClaudeFlag(args, '--permission-mode');
       args.push(...(this.mode === 'bypassPermissions' ? ['--dangerously-skip-permissions'] : ['--allow-dangerously-skip-permissions', '--permission-mode', this.mode]));
     }
-    if (this.cfg.workerPolicy && this.cfg.fallback.mode !== 'locked') checkWorkerLaunch(args, this.cfg.env); // on the flags as rewritten above
+    if (this.cfg.workerPolicy) checkWorkerLaunch(args, this.cfg.env); // on the flags as rewritten above
     const child = this.spawnChild(this.cfg.bin, args);
     readline.createInterface({ input: child.stdout }).on('line', (line) => {
       if (this.child !== child) return;
@@ -491,35 +484,17 @@ export class ProviderRunner extends EventEmitter {
     });
   }
   // ---- Gemini as boss: Google's own tool (agy) over its Agent Client Protocol server, one process per chat ----
-  /** This process serves the locked phone (launch.ts LOCKED). Either sign is enough. */
-  private get gLocked() { return this.cfg.fallback.mode === 'locked' || !!this.cfg.gemini?.locked; }
-  /** A locked chat's agy: an app folder and work folder of its own, and only the locked tool servers. Throws rather than start without its limits. */
-  private startLockedGemini() {
-    const g = this.cfg.gemini!, env = this.cfg.env;
-    const { servers, allowedNames } = lockedAcpServers(g.lockedMcp || '', env);
-    this.gLockedServers = new Set(allowedNames);
-    const prep = prepareLockedGeminiEnv({ home: env.HOME || this.cfg.cwd, dataDir: this.cfg.fallback.dataDir, nodeBin: process.execPath, allowedNames });
-    // The launch note (what a locked chat can do, the owner's routines) goes here and not with the first message: it holds on every restart.
-    const append = [lockedGeminiPrompt(g.name || undefined), env.SB_LAUNCH_NOTE || ''].filter(Boolean).join('\n\n');
-    return { child: this.spawnChild(g.bin, ['acp', '--include-default-customizations=false', '--app-data-dir', prep.appDataDir], env, prep.cwd),
-      session: { cwd: prep.cwd, mcpServers: servers, _meta: { antigravity: { systemPrompt: { append } } } } };
-  }
-  /** What an unlocked chat's agy starts a session with: the owner's rules and every tool server the chat may have. */
+  /** What agy starts a session with: the owner's rules and every tool server the chat may have. */
   private geminiSession() {
     const g = this.cfg.gemini!, env = this.cfg.env;
     let rules = ''; try { rules = fs.readFileSync(g.rules, 'utf8'); } catch { this.notice('Gemini\'s rule sheet could not be read. This chat runs without the owner\'s standing rules.', 'error'); }
     return { cwd: this.cfg.cwd, mcpServers: acpServers(env.HOME || this.cfg.cwd, this.cfg.cwd, env, g.bridge, this.cfg.bin, g.crew && { ...g.crew, sid: this.cfg.id }, g.council, g.workspace),
       _meta: { antigravity: { systemPrompt: { append: [rules, g.extra].filter(Boolean).join('\n\n') } } } };
   }
-  /** The next session is a new one, which is handed this chat's record: the app folder in use now does not have the old one. */
-  private leaveGeminiSession() {
-    this.state.threadId = undefined; this.state.handoff = true; this.needsHandoff = true; this.state.locked = this.gLocked; this.save();
-  }
   /** True when agy had to start a new session, which knows nothing of this chat yet. */
   private async startGemini(): Promise<boolean> {
     if (this.child) return false;
-    const locked = this.gLocked ? this.startLockedGemini() : null;
-    const child = locked?.child ?? this.spawnChild(this.cfg.gemini!.bin, ['acp']); this.gSet = ''; this.gMode = '';
+    const child = this.spawnChild(this.cfg.gemini!.bin, ['acp']); this.gSet = ''; this.gMode = '';
     readline.createInterface({ input: child.stdout }).on('line', (line) => {
       if (this.child !== child) return;
       let e: any; try { e = JSON.parse(line); } catch { return; }
@@ -535,22 +510,19 @@ export class ProviderRunner extends EventEmitter {
     try {
       await this.call('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
         clientInfo: { name: 'switchboard', title: 'Switchboard', version: '0.1.0' } });
-      const session = locked?.session ?? this.geminiSession();
-      // The locked phone's sessions and the others live in app folders apart: one is never found from the other.
-      const known = typeof this.state.locked === 'boolean';
-      if (known && this.state.locked !== this.gLocked) this.leaveGeminiSession();
+      const session = this.geminiSession();
       if (this.state.threadId) {
         // Its history comes back as updates while it loads; this chat's own record already has it.
         this.gLoading = true;
         try { await this.call('session/load', { ...session, sessionId: this.state.threadId }, 120000); } catch (e: any) {
-          // From before the folder was kept: when it is not in this one, it is in the other. Any other failure is a failure.
-          if (known || !missingSession(e.message)) throw e;
-          this.leaveGeminiSession();
+          // Gone from agy's own record: the chat goes on in a new one, handed its own. Any other failure is a failure.
+          if (!missingSession(e.message)) throw e;
+          this.state.threadId = undefined; this.state.handoff = true; this.needsHandoff = true; this.save();
         } finally { this.gLoading = false; }
       }
       const fresh = !this.state.threadId;
       if (fresh) this.state.threadId = (await this.call('session/new', session, 120000)).sessionId;
-      this.state.locked = this.gLocked; this.save();
+      this.save();
       return fresh;
     } catch (e) { await this.stopChild(); throw e; }
   }
@@ -565,7 +537,7 @@ export class ProviderRunner extends EventEmitter {
   private async geminiSync() {
     const id = this.geminiWants();
     if (id !== this.gSet) { await this.call('session/set_model', { sessionId: this.state.threadId, modelId: id }, 60000); this.gSet = id; }
-    const mode = this.gLocked ? 'default' : ProviderRunner.agyMode(this.gPlan, this.mode); // a locked chat asks for every tool, always
+    const mode = ProviderRunner.agyMode(this.gPlan, this.mode);
     if (mode !== this.gMode) { await this.call('session/set_mode', { sessionId: this.state.threadId, modeId: mode }, 60000); this.gMode = mode; }
     if (this.state.model !== id) { this.state.model = id; this.save(); }
     this.status();
@@ -589,7 +561,7 @@ export class ProviderRunner extends EventEmitter {
       prompt.push({ type: 'text', text: h.text }); // owed until a turn with it has finished (below)
       incoming = handoffIncomingNote(h.incomingOrigin, h.available, false);
     }
-    if (fresh && !this.gLocked && this.cfg.env.SB_LAUNCH_NOTE) prompt.push({ type: 'text', text: `Launch context:\n${this.cfg.env.SB_LAUNCH_NOTE}` });
+    if (fresh && this.cfg.env.SB_LAUNCH_NOTE) prompt.push({ type: 'text', text: `Launch context:\n${this.cfg.env.SB_LAUNCH_NOTE}` });
     const told = personaNote(this.cfg.gemini!.persona, this.cfg.id, fresh, this.cfg.env);
     if (told) prompt.push({ type: 'text', text: `Standing note (not from the owner): ${told}` });
     if (incoming) prompt.push({ type: 'text', text: incoming }); // last, so what it calls the next content is the message
@@ -632,10 +604,9 @@ export class ProviderRunner extends EventEmitter {
       this.emitLine({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: u.content.text } } });
     } else if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') {
       if (!u.toolCallId) return;
-      this.noteUnlockTool(u);
       if (!this.gTools.has(u.toolCallId)) {
         this.geminiFlush();
-        const { name, input } = geminiTool(u, this.gLockedServers);
+        const { name, input } = geminiTool(u);
         this.gTools.set(u.toolCallId, { open: true });
         this.journal.append({ type: 'assistant', message: { id: u.toolCallId, role: 'assistant', model: this.state.model, content: [{ type: 'tool_use', id: u.toolCallId, name, input }] } });
       }
@@ -648,15 +619,9 @@ export class ProviderRunner extends EventEmitter {
       }
     }
   }
-  /** A locked chat asks for the unlock: the hub is told (engine.ts Runtime.sawUnlockTool), which hears of no other Gemini tool call. */
-  private noteUnlockTool(call: any) {
-    if (this.gLocked && geminiTool(call, this.gLockedServers).name === 'mcp__phone__request_unlock') this.emitLine({ type: 'system', subtype: 'unlock_tool' });
-  }
   /** Gemini asks before a command, a tool or a write outside the folder. A chat with no limits says yes itself; any other chat asks its owner. */
   private geminiAsk(e: any) {
     const reply = (allow: boolean) => this.child?.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: e.id, result: { outcome: { outcome: 'selected', optionId: allow ? 'allow' : 'deny' } } })}\n`);
-    // The locked phone: its own tool servers yes, anything else no, and nobody is asked.
-    if (this.gLocked) { this.noteUnlockTool(e.params?.toolCall ?? {}); reply(isAllowedLockedTool(e.params?.toolCall ?? {}, this.gLockedServers)); return; }
     // No limits answers for the owner; under plan mode nothing runs without them, whatever the stored mode.
     if (this.mode === 'bypassPermissions' && !this.gPlan) { reply(true); return; }
     const requestId = `gemini:${e.id}`;
@@ -680,8 +645,6 @@ export class ProviderRunner extends EventEmitter {
   }
   /** True when Codex had to start a new thread, which knows nothing of this chat yet. */
   private async startCodex(): Promise<boolean> {
-    // Codex has no way to run without commands, so the locked phone never gets it, also in a chat a used-up limit moved to it (http.ts asks first).
-    if (this.cfg.fallback.mode === 'locked' || this.cfg.codex?.locked) throw new Error('Codex cannot be held to the locked phone\'s limits. Unlock your phone and ask again');
     if (this.child && this.provider === 'codex') return false;
     this.provider = 'codex';
     const env = { ...this.cfg.env };
@@ -880,7 +843,6 @@ export class ProviderRunner extends EventEmitter {
       if (request.subtype === 'set_model') this.setFlag('--model', str(request.model));
       else if (request.subtype === 'apply_flag_settings' && request.settings?.effortLevel !== undefined) this.setFlag('--effort', str(request.settings.effortLevel));
       else if (request.subtype === 'set_permission_mode') {
-        if (this.gLocked) throw new Error('This chat runs with the locked phone\'s limits until its next message from an unlocked one.');
         // Plan is a toggle on top of the stored mode; any other mode is the stored one, and leaves plan.
         const plan = request.mode === 'plan';
         const base = plan ? this.mode : request.mode === 'default' ? 'manual' : String(request.mode || 'bypassPermissions');
@@ -903,7 +865,6 @@ export class ProviderRunner extends EventEmitter {
         this.state.model = this.codexWants().model; this.save();
       } else if (request.subtype === 'apply_flag_settings' && request.settings?.effortLevel !== undefined) this.setFlag('--effort', str(request.settings.effortLevel));
       else if (request.subtype === 'set_permission_mode') {
-        if (this.cfg.fallback.mode === 'locked' || this.cfg.codex.locked) throw new Error('This chat runs with the locked phone\'s limits until its next message from an unlocked one.');
         const mode = request.mode === 'default' ? 'manual' : String(request.mode || 'bypassPermissions');
         if (mode === 'plan') throw new Error('Codex has no plan mode. Ask it for a plan in a message, or use manual permissions.');
         if (!['bypassPermissions', 'acceptEdits', 'manual'].includes(mode)) throw new Error('That permission mode does not exist in a Codex chat.');

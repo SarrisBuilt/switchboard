@@ -31,7 +31,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
 const policy = script('policy.cjs', `console.log(JSON.stringify({ model: 'haiku', effort: null }));`);
 Object.assign(process.env, {
   HOME: dir, PATH: `${path.join(dir, 'bin')}:${process.env.PATH}`, SB_DATA: path.join(dir, 'data'), SB_RUN: path.join(dir, 'run'), SB_LAUNCHER: 'systemd', SB_PORT: String(port), SB_CWD: dir, SB_CLAUDE_DIR: path.join(dir, '.claude'),
-  SB_CLAUDE_BIN: claude, SB_GEMINI_BIN: agy, SB_GEMINI_MODEL: '', SB_GEMINI_RULES: path.join(dir, 'rules.md'), SB_ROUTER_CMD: `${process.execPath} ${policy}`, SB_CONTEXT_CMD: '', SB_PUBLIC_ORIGIN: '', SB_POLICY_RESOLVER: path.join(dir, 'none.mjs'),
+  SB_CLAUDE_BIN: claude, SB_GEMINI_BIN: agy, SB_GEMINI_MODEL: '', SB_GEMINI_RULES: path.join(dir, 'rules.md'), SB_ROUTER_CMD: `${process.execPath} ${policy}`, SB_CONTEXT_CMD: '', SB_POLICY_RESOLVER: path.join(dir, 'none.mjs'),
 });
 fs.writeFileSync(path.join(dir, 'rules.md'), 'Rules');
 const { config } = await import('../server/config.ts');
@@ -73,7 +73,6 @@ async function say(id: string, text: string, extra: object = {}) {
   return { switched: set(all.slice(from, at)), on: set(all.slice(0, at)).at(-1), pid, judged: judged() - calls };
 }
 const row = (id: string) => { const p = prefs.get(id)!; return [p.model, p.effort, p.route_pin]; };
-const VOICE = '\n\n(Sent by voice. The first lines of your reply are read aloud.)';
 
 test('a new Gemini chat on Auto: the level is in force before its first prompt, and follows each message in the running process', async () => {
   const id = randomUUID();
@@ -82,41 +81,34 @@ test('a new Gemini chat on Auto: the level is in force before its first prompt, 
   assert.deepEqual(row(id), ['gemini-4-neon', 'xhigh', 0]);
   assert.deepEqual([catalog.view(id)!.autoRoute, catalog.view(id)!.routeNote], [true, 'gemini-4-neon · xhigh: rated']);
 
-  const lights = await say(id, `Gemini, turn the lights off.${VOICE}`);
-  assert.deepEqual(lights, { switched: ['gemini-4-neon-low'], on: 'gemini-4-neon-low', pid: cold.pid, judged: 0 }, 'no judge, same process');
-  assert.deepEqual((await say(id, `RATE sonnet/low turn it all off${VOICE}`)), { switched: [], on: 'gemini-4-neon-low', pid: cold.pid, judged: 1 }, 'the same level is not set again');
+  const small = await say(id, 'Gemini, RATE haiku/low say hello');
+  assert.deepEqual(small, { switched: ['gemini-4-neon-low'], on: 'gemini-4-neon-low', pid: cold.pid, judged: 1 }, 'same process');
+  assert.deepEqual(await say(id, 'RATE sonnet/low and again'), { switched: [], on: 'gemini-4-neon-low', pid: cold.pid, judged: 1 }, 'the same level is not set again');
   assert.equal((await say(id, 'RATE opus/high now fix the parser')).on, 'gemini-4-neon-high');
   const failed = await say(id, 'the judge has no answer to this');
   assert.deepEqual([failed.switched, failed.on, failed.judged], [[], 'gemini-4-neon-high', 1], 'no rating: it stays');
   assert.equal(engine.runtimes.get(id)!.effort, 'high');
   assert.equal(catalog.view(id)!.routeNote, 'gemini-4-neon · high: auto-pick could not decide');
-  await say(id, `Lights on.${VOICE}`);
-  assert.equal((await say(id, `the judge has no answer to this either${VOICE}`)).on, 'gemini-4-neon-medium', 'and it does not stay as low as the lights');
+  await say(id, 'RATE sonnet/low one more small thing');
+  assert.equal((await say(id, 'the judge has no answer to this either')).on, 'gemini-4-neon-high', 'and it does not stay as low as that');
 });
 
-test('a spoken new chat with nothing picked is on Auto, also where no judge is set up', async () => {
-  const a = randomUUID();
-  const first = await say(a, `Tell me a joke.${VOICE}`);
-  assert.deepEqual([first.switched, first.judged, row(a)], [['gemini-4-neon-low'], 0, ['gemini-4-neon', 'low', 0]]);
+test('where no judge is set up: a chat on Auto runs on the default level, and one with nothing picked is held as before', async () => {
   const cmd = config.routerCmd;
   config.routerCmd = [];
   try {
     const b = randomUUID(), c = randomUUID();
-    assert.equal((await say(b, `Turn the fan on.${VOICE}`)).on, 'gemini-4-neon-low');
-    const next = await say(b, 'Now the hard part');
-    assert.deepEqual([next.on, next.judged], ['gemini-4-neon-high', 0], 'the low level of the fan does not stick');
-    const yes = await say(b, `Yes.${VOICE}`);
-    assert.deepEqual([yes.switched, yes.on], [[], 'gemini-4-neon-high'], 'a spoken approval keeps the level of what it approves');
-    const d = randomUUID(); // as the page asks for it
-    assert.equal((await say(d, `Turn the fan off.${VOICE}`, { model: 'auto' })).on, 'gemini-4-neon-low');
-    assert.deepEqual(row(d), ['gemini-4-neon', 'low', 0]);
+    const first = await say(b, 'RATE sonnet/low nobody reads this', { model: 'auto' }); // as the page asks for it
+    assert.deepEqual([first.on, first.judged, row(b)], ['gemini-4-neon-high', 0, ['gemini-4-neon', 'high', 0]]);
+    const yes = await say(b, 'Yes.');
+    assert.deepEqual([yes.switched, yes.on], [[], 'gemini-4-neon-high']);
     assert.equal(catalog.view(b)!.autoRoute, null, 'no switch is offered where there is no judge');
     await say(c, 'Typed, nothing picked');
-    assert.deepEqual(row(c), [null, null, 1], 'as before: the default, held');
+    assert.deepEqual(row(c), [null, null, 1], 'the default, held');
   } finally { config.routerCmd = cmd; }
 });
 
-test('a typed new chat with nothing picked is on Auto; a model or a level picked by hand is held', async () => {
+test('a new chat with nothing picked is on Auto; a model or a level picked by hand is held', async () => {
   const a = randomUUID();
   await say(a, 'RATE sonnet/medium look this up');
   assert.deepEqual(row(a), ['gemini-4-neon', 'medium', 0]);
@@ -128,15 +120,15 @@ test('a typed new chat with nothing picked is on Auto; a model or a level picked
     const id = randomUUID();
     const r = await say(id, 'RATE fable/max everything', picked);
     assert.deepEqual([r.on, r.judged, row(id)], [on, 0, stored], JSON.stringify(picked));
-    assert.equal((await say(id, `Turn the lights off.${VOICE}`)).on, on, 'nor by a small command');
+    assert.equal((await say(id, 'RATE sonnet/low a small thing')).on, on, 'nor by a small command');
     assert.equal(catalog.view(id)!.autoRoute, false);
   }
   // Picked in the running chat: Auto lets go of it, until it is switched on again.
   await ask({ t: 'effort', id: a, effort: 'xhigh' });
-  const held = await say(a, `Turn the lights off.${VOICE}`);
+  const held = await say(a, 'RATE sonnet/low a small thing');
   assert.deepEqual([held.on, held.judged, row(a)[2]], ['gemini-4-neon-xhigh', 0, 1]);
   await ask({ t: 'autoroute', id: a, on: true });
-  assert.equal((await say(a, `Turn the lights off.${VOICE}`)).on, 'gemini-4-neon-low');
+  assert.equal((await say(a, 'RATE sonnet/low a small thing')).on, 'gemini-4-neon-low');
 });
 
 test('an approval keeps the level of the work it sets off', async () => {

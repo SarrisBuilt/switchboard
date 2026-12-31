@@ -13,17 +13,12 @@ export function InteractionCard({ id, it }: { id: string; it: Interaction }) {
   return <YesNo id={id} it={it} title={`${it.tool.startsWith('Codex') ? it.tool : `Claude wants to use ${it.tool}`}.`} yes="Allow" no="Deny" showInput />;
 }
 
-/** The question's card. On a locked phone it can be read, and everything in it that answers is off. */
-const Shell = ({ title, children }: { title: string; children: React.ReactNode }) => {
-  const locked = useStore((s) => s.phoneLocked);
-  return (
-    <div className="rounded-2xl border border-warn/50 bg-panel p-3 shadow-[var(--hi)]">
-      <div className="mb-2 text-[11px] font-bold tracking-wide text-warn-ink uppercase">{title}</div>
-      <fieldset disabled={locked} className="min-w-0">{children}</fieldset>
-      {locked && <p className="mt-2 text-xs text-mute">Unlock your phone to answer.</p>}
-    </div>
-  );
-};
+const Shell = ({ title, children }: { title: string; children: React.ReactNode }) => (
+  <div className="rounded-2xl border border-warn/50 bg-panel p-3 shadow-[var(--hi)]">
+    <div className="mb-2 text-[11px] font-bold tracking-wide text-warn-ink uppercase">{title}</div>
+    {children}
+  </div>
+);
 
 type Q = { question: string; header?: string; multiSelect?: boolean; options?: { label: string; description?: string }[] };
 

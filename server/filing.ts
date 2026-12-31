@@ -1,4 +1,4 @@
-// Filed by topic: a new chat that sits in no group (or in the voice group it was put in on its
+// Filed by topic: a new chat that sits in no group (or in a chatting group it was put in on its
 // own) is read once its first reply is in, and filed in the existing group it belongs to, with
 // a plain title when Claude's own is vague. The reader is the model and effort the model policy
 // names for the chat_filer job (SB_FILING_CMD). Rules: filing-rubric.txt. Readings: the filing
@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.ts';
-import { prefs, groups, meta, mutate, filingDb, otherBosses, voiceGroup, voiceGroupIds, voiceGroupIdsFor, type FilingRow, type Prefs } from './db.ts';
+import { prefs, groups, meta, mutate, filingDb, otherBosses, chatGroup, chatGroupIds, chatGroupIdsFor, type FilingRow, type Prefs } from './db.ts';
 import type { Boss } from './provider-state.ts';
 import { ask, policyModel } from './router.ts';
 import { isHumanUser, promptTitle, type Item } from './transcript.ts';
@@ -31,12 +31,10 @@ export type Decision = { group: string | 'none' | 'unclear'; title: string | nul
 
 const squash = (s: string) => s.replace(/\s+/g, ' ').trim();
 const head = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)} [...]` : s);
-// The voice note the phone adds to a spoken message says nothing about the topic.
-const spoken = (s: string) => s.replace(/\(Sent by voice\. [\s\S]*$/, '').trim();
 
 /** The chat as the reader sees it: their first three messages and the start of Claude's first reply. */
 export function chatOf(items: Item[], title: string, context: string | null): Chat {
-  const asks = items.filter((it) => isHumanUser(it) && squash(it.text ?? '')).slice(0, 3).map((it) => spoken(it.text ?? ''));
+  const asks = items.filter((it) => isHumanUser(it) && squash(it.text ?? '')).slice(0, 3).map((it) => (it.text ?? '').trim());
   const reply = items.find((it) => it.k === 'text' && squash(it.text ?? ''))?.text ?? '';
   return { title, context, asks, reply };
 }
@@ -76,28 +74,28 @@ export const bossOf = (provider?: Provider, boss?: Boss): Boss => boss ?? (provi
  */
 export function fileable(provider?: Provider, boss?: Boss): { id: string; name: string }[] {
   const skip = new Set(config.filingSkipGroups.map((s) => s.toLowerCase()));
-  const other = new Set(provider || boss ? otherBosses(bossOf(provider, boss)).flatMap((b) => [...voiceGroupIdsFor(b)]) : []);
+  const other = new Set(provider || boss ? otherBosses(bossOf(provider, boss)).flatMap((b) => [...chatGroupIdsFor(b)]) : []);
   return groups.all().filter((g) => !skip.has(g.name.toLowerCase()) && !other.has(g.id)).map((g) => ({ id: g.id, name: g.name }));
 }
 
 /** Makes sure the chatting group for this chat's boss exists, so a quick chat always has its place to go. */
-export const ensureVoiceGroupForFiling = (provider?: Provider, boss?: Boss) => voiceGroup(bossOf(provider, boss));
+export const ensureChatGroupForFiling = (provider?: Provider, boss?: Boss) => chatGroup(bossOf(provider, boss));
 
 type Seen = Pick<SessionView, 'archived' | 'automation' | 'hasTranscript' | 'nPrompts' | 'lastAsstAt' | 'status' | 'firstAt' | 'groupId' | 'branchOf'> & { workerOf?: string | null };
 /**
  * Whether a chat should be read now: one of the owner's own, started since the rollout, its first
  * reply in (and the first turn over, or running a while), never placed by the owner by hand, sitting
- * in no group or a voice group (any boss's), and not yet settled (a reading that failed or could not tell is
+ * in no group or a chatting group (any boss's), and not yet settled (a reading that failed or could not tell is
  * tried again, a bounded number of times).
  */
-export function due(v: Seen, p: Pick<Prefs, 'group_by'> | undefined, row: FilingRow | undefined, o: { from: number; voiceId?: string | null; voiceIds?: Iterable<string> | null; now: number }): boolean {
+export function due(v: Seen, p: Pick<Prefs, 'group_by'> | undefined, row: FilingRow | undefined, o: { from: number; chatId?: string | null; chatIds?: Iterable<string> | null; now: number }): boolean {
   if (v.archived || v.automation || !v.hasTranscript || v.nPrompts < 1 || !v.lastAsstAt) return false;
   if (v.branchOf) return false; // a branch keeps its parent's place
   if (v.workerOf) return false; // so does a worker
   if (!v.firstAt || v.firstAt < o.from) return false;
   if (p?.group_by === 'owner') return false;
-  const voices = new Set(o.voiceIds ?? (o.voiceId ? [o.voiceId] : []));
-  if (v.groupId && !voices.has(v.groupId)) return false;
+  const chatting = new Set(o.chatIds ?? (o.chatId ? [o.chatId] : []));
+  if (v.groupId && !chatting.has(v.groupId)) return false;
   if (v.status !== 'idle' && v.status !== 'closed' && v.status !== 'waiting' && o.now - v.firstAt < SETTLE) return false;
   if (!row) return true;
   if (row.tries >= READS) return false;
@@ -136,20 +134,20 @@ export function optionsFor(catalog: Catalog, except: string, provider?: Provider
 
 // Titles Claude gives a chat that say nothing about it: a better one is welcome there only.
 const BOSSES = [...new Set(['claude', 'gemini', 'codex', config.claudeName, config.geminiName, config.codexName])].map((n) => n.replace(/\./g, '\\.')).join('|');
-const VAGUE = new RegExp(`^(?:new session|untitled|voice (?:session|chat)(?: with (?:${BOSSES}))?|chat(?:ting)? with (?:${BOSSES})|brainstorm(?:ing)?(?: session)?|quick question|hello|hi|test(?:ing)?)$`, 'i');
+const VAGUE = new RegExp(`^(?:new session|untitled|(?:voice )?(?:session|chat)(?: with (?:${BOSSES}))?|chat(?:ting)? with (?:${BOSSES})|brainstorm(?:ing)?(?: session)?|quick question|hello|hi|test(?:ing)?)$`, 'i');
 export const vague = (t: string) => !t || VAGUE.test(t.trim());
 
 /** Read one chat and file it. Applied only if nothing about its place or name moved meanwhile. */
 async function fileOne(catalog: Catalog, id: string, decideFn: typeof decide = decide): Promise<'filed' | 'kept' | 'unclear' | 'failed' | 'skipped'> {
   const from = Number(meta.get('filingFrom') ?? Infinity);
   const v = catalog.view(id);
-  if (!v || !due(v, prefs.get(id), filingDb.get(id), { from, voiceIds: voiceGroupIds(), now: Date.now() })) return 'skipped';
+  if (!v || !due(v, prefs.get(id), filingDb.get(id), { from, chatIds: chatGroupIds(), now: Date.now() })) return 'skipped';
   const before = prefs.get(id);
   const conv = await catalog.snapshot(id);
   if (!conv) return 'skipped';
-  const title = v.claudeTitle || (v.firstPrompt ? promptTitle(spoken(v.firstPrompt)) : '');
+  const title = v.claudeTitle || (v.firstPrompt ? promptTitle(v.firstPrompt) : '');
   // Its own chatting group is always offered, even if it was deleted; a new one shows on every open page.
-  if (ensureVoiceGroupForFiling(v.provider, v.boss).made) catalog.emit('groups');
+  if (ensureChatGroupForFiling(v.provider, v.boss).made) catalog.emit('groups');
   const options = optionsFor(catalog, id, v.provider, v.boss);
   const got = await decideFn(promptFor(chatOf(conv.list, title, v.context), options), options.map((o) => o.name));
   const row = filingDb.get(id);
@@ -175,7 +173,7 @@ async function fileOne(catalog: Catalog, id: string, decideFn: typeof decide = d
 /**
  * Put a chat where the reader said, if nothing about its place or name moved while it was read
  * (`before`: its prefs when the reading started). Runs without a pause from check to write, so
- * their own move or rename cannot slip in between. "none" leaves a voice chat in the voice group
+ * their own move or rename cannot slip in between. "none" leaves a chat in the chatting group it is in
  * and an ungrouped one where it is; a better title replaces only a vague one they never set. Given who
  * runs the chat, another boss's chatting group is refused here too.
  */
@@ -202,13 +200,13 @@ export function sweep(catalog: Catalog, only?: string[], decideFn: typeof decide
   sweeping = (async () => {
     const now = Date.now();
     const from = Number(meta.get('filingFrom') ?? Infinity);
-    const voiceIds = voiceGroupIds();
+    const chatIds = chatGroupIds();
     const allow = only?.length ? new Set(only) : null;
     const todo: SessionView[] = [];
     for (const id of catalog.ids()) {
       if (allow && !allow.has(id)) continue;
       const v = catalog.view(id);
-      if (v && due(v, prefs.get(id), filingDb.get(id), { from, voiceIds, now })) todo.push(v);
+      if (v && due(v, prefs.get(id), filingDb.get(id), { from, chatIds, now })) todo.push(v);
     }
     todo.sort((a, b) => b.firstAt - a.firstAt);
     const batch = todo.slice(0, PER_SWEEP);
