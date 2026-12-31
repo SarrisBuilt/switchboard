@@ -1,8 +1,12 @@
 // Auto-pick's rules: what the judge reads, which answers count, and what the session switches to.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { promptFor, parsePick, decide, isApproval, noThink, tierOf, sameModel, topEffort, fableWindow, fableFromWindow, parseProbe, isLimitError, fableState, offPin, returnToPin, noteLimit, FABLE_OUT, FABLE_FRESH, type Pick, type FableState, type Probe } from '../server/router.ts';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { promptFor, parsePick, decide, isApproval, noThink, tierOf, sameModel, topEffort, fableWindow, fableFromWindow, parseProbe, isLimitError, fableState, offPin, returnToPin, noteLimit, decideCodex, resolveJudgeRoute, policyModel, ask, followBoss, FABLE_OUT, FABLE_FRESH, type Pick, type FableState, type Probe } from '../server/router.ts';
 import type { Item } from '../server/transcript.ts';
+import { config } from '../server/config.ts';
 
 const it = (k: Item['k'], text: string): Item => ({ key: Math.random().toString(36), k, at: 0, text });
 const pick = (model: Pick['model'], effort: Pick['effort']): Pick => ({ model, effort, why: 'w' });
@@ -423,4 +427,80 @@ test('the lights must be what the command acts on, one command at a time, and no
     'Turn off the kitchen lights at midnight', 'Set the lights to blue at bedtime', 'Turn off the kitchen lights at noon', 'Dim the studio lights in 10 minutes', 'Turn off the kitchen lights at 8:30 p.m.', "Turn off the kitchen lights at ten o'clock", 'Set the den lights to cozy in the evening', 'Turn on the kitchen lights for half an hour', // for later
     'Play some jazz,\tmaybe call mom', 'Play some jazz, maybe call mom', 'Play some jazz,maybe call mom', 'Play some jazz, maybe later'])
     assert.equal(fastLightVoice(t + ALOUD), null, JSON.stringify(t));
+});
+
+// ---------- which tool runs a judge ----------
+const BINS = { claude: '/c', gemini: '/g', codex: '/x' };
+const route = (picked: { provider?: any; model: string; effort?: any }, here: string, o: object = {}) => {
+  const was = console.error, said: string[] = []; console.error = (m) => { said.push(m); };
+  try { const r = resolveJudgeRoute({ effort: 'low', ...picked }, { explicitProvider: '', bins: BINS, isRunnable: (b) => here.includes(b[1]), ...o }); return r ? `${r.provider} ${r.model} ${r.effort} ${r.bin}` : `none: ${said.join(' ')}`; } finally { console.error = was; }
+};
+
+test('a judge runs on: the provider set by hand, else the one the policy names, else its model\'s own, else Claude', () => {
+  assert.equal(route({ model: 'haiku' }, 'cgx'), 'claude haiku low /c');
+  assert.equal(route({ model: 'gemini-4-neon' }, 'cgx'), 'gemini gemini-4-neon low /g');
+  for (const model of ['gpt-5.6-luna', 'o4-mini', 'codex-mini']) assert.equal(route({ model }, 'cgx'), `codex ${model} low /x`);
+  assert.equal(route({ model: 'house-model' }, 'cgx'), 'claude house-model low /c', 'a name that says nothing');
+  assert.equal(route({ provider: 'codex', model: 'house-model', effort: 'medium' }, 'cgx'), 'codex house-model medium /x', 'the policy says whose it is');
+  assert.equal(route({ provider: 'gemini', model: 'gemini-4-carbon' }, 'cgx', { explicitProvider: 'codex' }), `codex ${config.codexModel || 'gpt-5.6-luna'} low /x`, 'by hand wins, on a model that tool has');
+  assert.equal(route({ model: 'gpt-5.6-luna' }, 'cgx', { explicitProvider: 'claude' }), 'claude haiku low /c');
+  assert.equal(route({ model: 'gpt-5.6-sol', effort: 'medium' }, 'cgx', { explicitProvider: 'codex' }), 'codex gpt-5.6-sol medium /x');
+});
+
+test('a provider that was named and cannot run means no judge; one that was not is stood in for', () => {
+  assert.match(route({ model: 'haiku' }, 'gx', { explicitProvider: 'claude' }), /^none: judge: claude was asked for by name and \/c cannot be run, so nothing is judged$/);
+  assert.match(route({ provider: 'gemini', model: 'gemini-4-neon' }, 'cx'), /^none: judge: gemini was asked for by name/);
+  assert.match(route({ provider: 'claude', model: 'haiku' }, 'gx'), /^none:/, 'also Claude, when the policy says so outright');
+  const codex = `codex ${config.codexModel || 'gpt-5.6-luna'} low /x`, gemini = 'gemini gemini-4-neon low /g';
+  assert.equal(route({ model: 'sonnet', effort: 'high' }, 'x'), codex, 'Codex alone');
+  assert.equal(route({ model: 'sonnet', effort: 'high' }, 'g'), gemini, 'Gemini alone');
+  assert.equal(route({ model: 'sonnet' }, 'gx'), codex);
+  assert.equal(route({ model: 'sonnet' }, 'gx', { activeBoss: 'gemini' }), gemini, 'the boss of the moment first');
+  assert.equal(route({ model: 'sonnet' }, 'x', { activeBoss: 'gemini' }), codex, 'if that one is there');
+  assert.equal(route({ model: 'gemini-4-neon' }, 'c'), 'claude haiku low /c');
+  assert.match(route({ model: 'sonnet' }, ''), /^none: judge: \/c cannot be run, and no other tool is installed$/);
+});
+
+test('a policy command may name the provider beside the model; anything else there is as if it named none', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-policy-'));
+  try {
+    const cmd = (o: object) => { const f = path.join(dir, `${JSON.stringify(o).length}-${Math.random()}.mjs`); fs.writeFileSync(f, `console.log(${JSON.stringify(JSON.stringify(o))});`); return [process.execPath, f]; };
+    const got = async (o: object) => { const { at, ...r } = await policyModel(cmd(o)); assert.ok(at > 0); return r; };
+    assert.deepEqual(await got({ model: 'sonnet', effort: 'low' }), { provider: null, model: 'sonnet', effort: 'low' });
+    assert.deepEqual(await got({ provider: 'gemini', model: 'gemini-4-neon', effort: 'low', job: 'chat_router' }), { provider: 'gemini', model: 'gemini-4-neon', effort: 'low' });
+    for (const provider of ['anthropic', '', 7, null]) assert.equal((await got({ provider, model: 'sonnet' })).provider, null, String(provider));
+    await assert.rejects(policyModel(cmd({ provider: 'codex' })), /no model/);
+    const same = cmd({ provider: 'codex', model: 'gpt-5.6-luna', effort: 'low' });
+    assert.equal((await policyModel(same)).provider, 'codex'); fs.rmSync(same[1]);
+    assert.equal((await policyModel(same)).provider, 'codex', 'kept with the rest for a minute');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('with Codex as the only tool here, a Claude policy is judged by Codex and read like any other answer', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-ask-')), was = { ...config };
+  const codex = path.join(dir, 'codex');
+  fs.writeFileSync(codex, `#!${process.execPath}\nif (process.argv[2] === 'login') { console.log('Logged in using ChatGPT'); process.exit(0); }
+for (const e of [{ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify({ model: 'opus', effort: 'high', why: process.argv[process.argv.indexOf('-m') + 1] }) } }, { type: 'turn.completed' }]) console.log(JSON.stringify(e));`, { mode: 0o700 });
+  try {
+    Object.assign(config, { claudeBin: path.join(dir, 'none'), geminiBin: path.join(dir, 'none'), codexBin: codex, codexModel: '', judgeProvider: '', dataDir: dir });
+    followBoss(() => 'codex');
+    assert.deepEqual(parsePick((await ask('claude-sonnet-5-6', 'low', 'rubric', 'message', 10_000))!), { model: 'opus', effort: 'high', why: 'gpt-5.6-luna' });
+    config.judgeProvider = 'claude';
+    const err = console.error; console.error = () => {};
+    try { assert.equal(await ask('claude-sonnet-5-6', 'low', 'rubric', 'message', 10_000), null, 'named, and not there: nothing is switched'); } finally { console.error = err; }
+  } finally { Object.assign(config, was); followBoss(() => config.defaultBoss); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a chat Codex runs keeps its model and gets the effort a message needs', () => {
+  const voice = '\n\n(Sent by voice. x)', on = (model = '', effort: string | null = null) => ({ model, effort });
+  const got = (p: Pick | null, cur = on(), text = 'x') => { const d = decideCodex(p, cur, { text }); return [d.model, d.effort]; };
+  assert.deepEqual(got(pick('haiku', 'low')), ['gpt-6-astra', 'low']);
+  assert.deepEqual(got(pick('sonnet', 'high'), on('gpt-5.6-sol')), ['gpt-5.6-sol', 'medium'], 'the model it is on, whatever was rated');
+  assert.deepEqual(got(pick('opus', 'high')), ['gpt-6-astra', 'high']);
+  assert.deepEqual(got(pick('fable', 'max')), ['gpt-6-astra', 'xhigh'], 'never max by itself');
+  assert.equal(decideCodex(pick('opus', 'high'), on(), { text: 'x', defaultModel: 'gpt-5.5' }).model, 'gpt-5.5', 'the default the settings name');
+  // No rating: a floor, and nothing higher is taken away.
+  assert.deepEqual([got(null), got(null, on('', 'low')), got(null, on('', 'low'), `x${voice}`), got(null, on('', 'xhigh')), got(null, on('', 'max'))].map((x) => x[1]), ['high', 'high', 'medium', 'xhigh', 'max']);
+  // An approval never lowers what proposed the work.
+  assert.deepEqual([got(pick('sonnet', 'low'), on('', 'xhigh'), 'yes'), got(pick('sonnet', 'low'), on('', 'max'), `go ahead${voice}`), got(pick('opus', 'high'), on('', 'low'), 'yes'), got(pick('sonnet', 'low'), on('', 'max'), 'thanks, another thing')].map((x) => x[1]), ['xhigh', 'max', 'high', 'low']);
 });

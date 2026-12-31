@@ -1,7 +1,7 @@
 // How the hub itself is doing: one line at the bottom of the list, and the panel behind it with every problem,
 // what still has to be delivered, what is at work, and each part's own state.
 import { useState, type ReactNode } from 'react';
-import { useStore, openSession, retryHealthEffect, cancelWorkerRetry, dismissHealthCrash, refreshHealthRules, type DeliveryIssue, type HealthProblem, type HealthState } from './store';
+import { useStore, openSession, retryHealthEffect, cancelWorkerRetry, dismissHealthCrash, refreshHealthRules, type DeliveryIssue, type HealthProblem, type HealthState, type SheetBoss } from './store';
 import { Modal, ago, useNow, useShutOnLock } from './ui';
 import { RulesModal } from './RulesModal';
 import { stripSummary, subsystemName, dueIn } from './health-view';
@@ -43,8 +43,12 @@ function ChatLink({ id, onOpened }: { id?: string; onOpened?: () => void }) {
   return <button onClick={() => { openSession(id); onOpened?.(); }} className="block max-w-full truncate text-left text-xs text-accent-ink hover:underline">{title}</button>;
 }
 
+/** The two lines of the board that are a rule sheet's, and whose. */
+const SHEETS: Record<string, SheetBoss> = { rules: 'gemini', codex_rules: 'codex' };
+
 /** One problem and the button that deals with it: in the panel, and on the home screen (no age, no Inspect there). */
-export function ProblemCard({ p, now = 0, inspect, onOpened }: { p: HealthProblem; now?: number; inspect?: ReactNode; onOpened?: () => void }) {
+export function ProblemCard({ p, now = 0, inspect, onOpened }: { p: HealthProblem; now?: number; inspect?: (b: SheetBoss) => ReactNode; onOpened?: () => void }) {
+  const sheet = p.kind === 'subsystem' ? SHEETS[p.id.replace(/^subsystem:/, '')] : undefined;
   return (
     <div className="mt-2 flex items-start gap-3 rounded-lg border border-line bg-bg px-3 py-2">
       <div className="min-w-0 flex-1">
@@ -58,7 +62,7 @@ export function ProblemCard({ p, now = 0, inspect, onOpened }: { p: HealthProble
         <p className="text-xs break-words text-mute">{p.detail}</p>
       </div>
       {p.effect ? <Action onClick={() => void retryHealthEffect(p.effect!.kind, p.effect!.key)}>Retry now</Action>
-        : p.id === 'subsystem:rules' ? <div className="flex shrink-0 gap-1.5">{inspect}<Action onClick={() => void refreshHealthRules()}>Refresh</Action></div>
+        : sheet ? <div className="flex shrink-0 gap-1.5">{inspect?.(sheet)}<Action onClick={() => void refreshHealthRules(sheet)}>Refresh</Action></div>
         : p.kind === 'crash' && <Action onClick={() => void dismissHealthCrash(p.id)}>Dismiss</Action>}
     </div>
   );
@@ -66,11 +70,11 @@ export function ProblemCard({ p, now = 0, inspect, onOpened }: { p: HealthProble
 
 export function HealthPanel({ onClose }: { onClose: () => void }) {
   const health = useStore((s) => s.health);
-  const [rulesOpen, setRulesOpen] = useState(false);
+  const [rulesOpen, setRulesOpen] = useState<SheetBoss | null>(null);
   const shut = useShutOnLock(onClose);
   const now = useNow(5000); // "in 20s" counts down while the panel sits open
   if (shut) return null;
-  const inspect = <Action onClick={() => setRulesOpen(true)}>Inspect</Action>;
+  const inspect = (b: SheetBoss) => <Action onClick={() => setRulesOpen(b)}>Inspect</Action>;
   if (!health) return <Modal title="System health" onClose={onClose}><p className="text-xs text-mute">No reading right now.</p></Modal>;
   const { active, outbox } = health;
   const work: [string, number][] = [
@@ -120,14 +124,14 @@ export function HealthPanel({ onClose }: { onClose: () => void }) {
             <span className="w-28 shrink-0">{subsystemName(name)}</span>
             <span className={`shrink-0 ${PILL[item.state]}`}>{WORD[item.state]}</span>
             {item.detail !== WORD[item.state] && <span className="min-w-0 flex-1 break-words text-faint">{item.detail}</span>}
-            {name === 'rules' && <span className="ml-auto shrink-0">{inspect}</span>}
+            {SHEETS[name] && <span className="ml-auto shrink-0">{inspect(SHEETS[name])}</span>}
           </div>
         ))}
         {!Object.keys(health.entries).length && <p className="py-1.5 text-xs text-mute">None reporting</p>}
       </Section>
     </Modal>
     {/* Beside the panel, not in it: React passes a dialog's close event on to the dialogs around it. */}
-    {rulesOpen && <RulesModal onClose={() => setRulesOpen(false)} />}
+    {rulesOpen && <RulesModal initialBoss={rulesOpen} onClose={() => setRulesOpen(null)} />}
     </>
   );
 }

@@ -44,6 +44,16 @@ test('standing rules, the Gemini sheet, the data and the doc: there, written bes
   assert.deepEqual([p.look().geminiRules, p.look().docsPath, p.look().dataDir], [{ path: p.sheet, status: 'active' }, { path: docs, exists: true }, { path: p.data }]);
 });
 
+test('the Codex sheet is told of where the caller says it is, and by nobody else', () => {
+  const p = place(), sheet = path.join(p.at, 'codex-rules.md'), look = (codexRules?: string) => resolveGuidePaths({ repoRoot: p.repo, claudeMd: p.own, geminiRules: p.sheet, codexRules, policyResolver: '', dataDir: p.data, workerModel: 'opus', workerEffort: 'high' });
+  assert.equal('codexRules' in p.look(), false);
+  assert.deepEqual(look(sheet).codexRules, { path: sheet, status: 'missing' });
+  p.write(sheet);
+  assert.deepEqual(look(sheet).codexRules, { path: sheet, status: 'active' });
+  const { codexRules: _, ...rest } = look(sheet);
+  assert.deepEqual(rest, p.look(), 'and changes nothing else');
+});
+
 test('the constitution is the first one CLAUDE.md imports, and else the bundled one', () => {
   const p = place(), mine = path.join(p.at, 'private/constitution.md'), bundled = { path: p.constitution, status: 'bundled' };
   assert.deepEqual(p.look().constitution, bundled, 'no CLAUDE.md');
@@ -228,8 +238,9 @@ test('in the page: the card is put away and brought back, a lock takes it and an
   g.setTimeout = (...a: Parameters<typeof setTimeout>) => { const x = before.timeout(...a); return Number(a[1] ?? 0) > 1000 ? x.unref() : x; };
   Object.assign(g, { window: g, document: doc, location: { protocol: 'https:', host: 'chat.test', pathname: '/', hash: '#/' }, history: { replaceState() {}, pushState() {} }, WebSocket: Line, addEventListener() {}, removeEventListener() {},
     Audio: class { play() { return Promise.resolve(); } pause() {} load() {} removeAttribute() {} },
-    fetch: async () => ({ ok: false, status: 404, json: async () => ({}) }) });
+    fetch: async (url: string) => (asked.push(String(url)), { ok: false, status: 404, json: async () => ({}) }) });
   Object.defineProperty(g, 'localStorage', { configurable: true, value: { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => { kept.set(k, v); }, removeItem: (k: string) => { kept.delete(k); } } });
+  const asked: string[] = [];
   furnish(doc, g);
   const load = (file: string): Promise<any> => import(new URL(`../web/src/${file}`, import.meta.url).href);
   const S = await load('store.ts'), { GuideCard, GuideModal } = await load('Guide.tsx'), { Sidebar } = await load('Sidebar.tsx');
@@ -263,6 +274,16 @@ test('in the page: the card is put away and brought back, a lock takes it and an
   Line.last.hear({ t: 'guide', guide: { ...GUIDE, claudeMd: { path: '/h/CLAUDE.md', status: 'staged', stagedPath: '/h/new.md' }, modelPolicy: { path: null, status: 'custom_resolver', resolver: '/h/pick.mjs' } } }); await settle();
   for (const s of ['Written, not active', mv, 'Custom resolver', '/h/pick.mjs', 'It manages the policy file itself']) assert.ok(card.textContent.includes(s), s);
   assert.equal(S.get().defaultCwd, '/work', 'a guide with no folder leaves it');
+
+  // Codex's sheet, once the server tells of it: named, and opened on its own rules.
+  assert.equal(button(card, 'Inspect / Refresh Codex rules'), undefined);
+  Line.last.hear({ t: 'guide', guide: { ...GUIDE, codexRules: { path: '/h/codex-rules.md', status: 'active' } } }); await settle();
+  assert.ok(card.textContent.includes('Codex rule sheet') && card.textContent.includes('/h/codex-rules.md'));
+  await press(card, 'Inspect / Refresh Codex rules');
+  assert.deepEqual(dialogs(card), ['Codex rules']);
+  await press(card, 'Gemini'); assert.deepEqual(dialogs(card), ['Gemini rules'], 'and the other one from there');
+  assert.deepEqual(asked.filter((u) => u.startsWith('/api/rules')), ['/api/rules/preview?boss=codex', '/api/rules/preview']);
+  Line.last.hear({ t: 'lock', on: true, voiceUntil: null }); Line.last.hear({ t: 'lock', on: false, voiceUntil: null }); Line.last.hear(told); await settle();
 
   // The rules open beside the panel, never in it, and a lock takes everything.
   await press(side, 'Guide'); assert.deepEqual(dialogs(side), ['Files & knowledge']);

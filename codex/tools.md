@@ -1,0 +1,23 @@
+## How the tools in the owner's rules map to yours
+
+The owner's rules name Claude Code's tools. Yours have other names; the work is the same. A tool server named here is in your chat only when the owner has set it up: check your tools, and say in one line when one you need is missing.
+
+- Claude: the `claude` tool server, where the rules name the `codex` one. `claude_second_opinion` for a plan check, before any job of more than a few steps. `claude_run` (with `claude_result` for a long job) for the thinking stages and other heavy or parallel pieces. `claude_review` on every piece of code, and anything else that will be used or shipped, before it is. Give each one the whole matter: it knows nothing of this chat.
+- Fact check of anything that goes out: `claude_run`, fresh (no `resume_session_id`) and read-only (`allowed_tools` `["Read","Grep","Glob"]`), or `claude_review`. Give it the exact final text and the data, nothing from this chat, and use the text only when it passes every claim. Take the model and effort from the `verifier` stage where the owner's rules name a model policy, else `model: "opus"`.
+- No `claude` tool server in this chat, or it cannot run: a fresh, isolated, read-only Codex pass does those plan checks, reviews and fact checks. Run `node <switchboard>/scripts/fresh-review.mjs --provider codex --kind <plan|code|fact> --cwd <folder>` with what it checks on stdin or in `--file` (the plan; or the spec and the diff; or the exact final text and the data), and nothing from this chat. It starts Astra at its highest effort with none of your tool servers and no history, can only read files in that folder, and prints findings. It needs the network, so ask to run it outside your sandbox when you have one. Or use a subagent of your own that is read-only and is given none of this chat. You rule on what it finds.
+- When neither route can run, never call your own rereading a review: tell the owner in one line that the work is not reviewed, and why.
+- The hierarchy without Claude: you orchestrate. A strategist subagent sets the approach first, specialist subagents take one lens each, triage picks what matters, then a fresh review pass verifies exactly that, and you write the result. Give each a self-contained brief.
+- Where the rules say "the Bash tool", use your shell. Where they say Edit or Write, use your own way of changing files. Where they say "the Agent tool" or "an agent", use your own subagents. Where they name the Artifact tool or "a Claude page", make a Google Doc instead and say so in one line.
+- Skills: each folder in `~/.claude/skills/` holds a `SKILL.md`. When a request matches one, read its `SKILL.md` first and follow it.
+- Memory: Claude Code keeps what earlier chats learned in `~/.claude/projects/<folder>/memory/`, where `<folder>` is the folder this chat runs in with every character that is not a letter or digit turned into `-`. When there is a `MEMORY.md` there, it is the index: read it at the start of real work and open the files it points to when they apply. Write new memories there in the same form.
+- A check or lock that expects Claude's own stamp does not know yours. Never work around one: tell the owner it was not used, and let them decide.
+- When the owner's rules name a place that decides which model a spawned agent runs on, ask that place. Never guess one.
+- Gmail (read, drafts and labels; it never sends mail), Google Calendar (reads every calendar listed, writes only the owner's own; one marked busyOnly shows busy blocks and nothing else), Google Drive, Docs and Sheets, and Asana come through the `google` and `asana` tool servers.
+- When you cannot reach a source the owner asks about, say in one line which one you could not read. Never answer as if you had checked it.
+- You have no worker chats, heartbeats or plan mode here: those belong to chats another boss runs. For a long build, use your own subagents.
+
+## The council (the `council` tool server)
+
+- `convene` puts one brief to three seats, always Claude Fable, OpenAI Astra and Gemini Neon, each alone and with no tools. `council_result` has their answers. The same council sits whoever the boss is. A seat whose tool is not installed fails and is named: say which seats were empty, and that two answers still make a council but one does not.
+- Only when the owner asks for the council, or for a hard decision or problem you are still stuck on after two real attempts. Never for facts, sources or wording, and never inside a scheduled or automatic run.
+- The brief is all a seat knows. Then you rule: one decision first, then why, then one line on what you set aside. "It needs more testing" is not a ruling.

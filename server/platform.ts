@@ -20,6 +20,13 @@ export function findOnPath(name: string, dirs = (process.env.PATH ?? '').split(p
   return null;
 }
 
+/** Can this command be started: a path to an executable file, or a bare name on the PATH? */
+export function isRunnable(bin: string): boolean {
+  if (!bin) return false;
+  if (!bin.includes('/')) return findOnPath(bin) !== null;
+  try { fs.accessSync(bin, fs.constants.X_OK); return fs.statSync(bin).isFile(); } catch { return false; }
+}
+
 // ---- The run dir: sockets, exit records, launch configs ----
 
 /** A unix socket's path has 104 bytes on macOS and 108 on Linux, its closing zero included. */

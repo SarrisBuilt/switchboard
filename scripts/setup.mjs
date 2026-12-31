@@ -15,13 +15,13 @@ const HOME = os.homedir();
 const NODE_MIN = 24;
 const TOOLS = [
   { bin: 'claude', name: 'Claude Code', env: 'SB_CLAUDE_BIN', install: 'curl -fsSL https://claude.ai/install.sh | bash', also: 'npm install -g @anthropic-ai/claude-code',
-    use: 'runs every Claude chat and every worker', signIn: ['auth', 'login'] },
+    use: 'runs Claude chats and every coding worker', signIn: ['auth', 'login'] },
   { bin: 'agy', name: 'Google Antigravity (Gemini)', env: 'SB_GEMINI_BIN', install: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
     use: 'runs Gemini chats', signIn: [], note: 'It opens and asks you to sign in. Leave it with /exit to come back here.' },
   { bin: 'codex', name: 'OpenAI Codex', env: 'SB_CODEX_BIN', install: 'npm install -g @openai/codex',
-    use: 'optional: reviews code and checks facts, takes over when a Claude limit is used up, and sits on the council', signIn: ['login'] },
+    use: 'runs Codex chats, reviews code and checks facts, takes over when a Claude limit is used up, and sits on the council', signIn: ['login'] },
 ];
-const NO_CODEX = 'Without Codex, code reviews and fact checks fall back to a fresh, read-only Claude Opus pass.';
+const ANY_ONE = 'Any one of the three is enough to run Switchboard standalone; add more for cross-provider routing, workers, fallback and the council.';
 
 const args = process.argv.slice(2);
 const check = args.includes('--check'), dry = args.includes('--dry-run');
@@ -60,6 +60,20 @@ const pathDirs = (process.env.PATH ?? '').split(path.delimiter);
 const placed = [path.join(HOME, '.local/bin'), path.join(HOME, '.npm-global/bin'), '/opt/homebrew/bin', '/usr/local/bin']; // where the installers put things, on PATH or not
 const extra = []; // npm's own global folder, once something was installed with it
 const find = (bin) => findOnPath(bin, [...pathDirs, ...placed, ...extra]);
+/** Who checks the work, by which tools are here (`has`: which commands count as installed). Null when nothing falls back: Codex and Claude are both there. */
+function reviewNote(has = (bin) => !!find(bin)) {
+  const claude = has('claude'), gemini = has('agy'), codex = has('codex');
+  if (!claude && !gemini && !codex) return `No AI tool is installed yet. ${ANY_ONE}`;
+  if (claude && codex) return null;
+  if (claude) return 'Without Codex, code reviews and fact checks fall back to a fresh, read-only Claude Opus pass.';
+  if (gemini && codex) return 'Without Claude Code, no Claude chat or worker can run. Gemini and Codex write code themselves, and Codex (Astra) reviews it.';
+  const [who, model, provider] = gemini ? ['Gemini', 'Gemini Neon', 'gemini'] : ['Codex', 'Codex Astra', 'codex'];
+  return `Only ${who} is here: it runs every chat and writes the code itself. Plan checks, code reviews and fact checks go to a fresh, isolated, read-only ${model} pass (node scripts/fresh-review.mjs --provider ${provider}).`;
+}
+/** The one boss there is when Claude is not installed and only one other is: where new chats should go from the first one on. */
+function onlyBoss(has = (bin) => !!find(bin)) {
+  return has('claude') || has('agy') === has('codex') ? null : has('agy') ? 'gemini' : 'codex';
+}
 const readEnvFile = () => { try { return fs.readFileSync(DOTENV_FILE, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return ''; throw e; } };
 const setting = (k) => process.env[k] || parseDotenv(readEnvFile())[k] || '';
 const BRAIN = path.join(ROOT, 'brain'), RESOLVER = path.join(BRAIN, 'fleet', 'lib', 'resolve-policy.mjs'), INSTALLER = path.join(BRAIN, 'install.mjs');
@@ -70,6 +84,7 @@ const OWN_RULES = path.join(HOME, '.claude', 'CLAUDE.md'), NEW_RULES = path.join
 /** Is the bundled constitution's import in the owner's own CLAUDE.md? Then its rules are in use. */
 const rulesInUse = () => { try { return fs.readFileSync(OWN_RULES, 'utf8').split(/\r?\n/).includes(`@${path.join(BRAIN, 'fleet', 'constitution.md')}`); } catch { return false; } };
 const rulesFile = () => setting('SB_GEMINI_RULES') || path.join(HOME, '.config/switchboard/gemini-rules.md');
+const codexRulesFile = () => setting('SB_CODEX_RULES') || path.join(HOME, '.config/switchboard/codex-rules.md');
 const launcher = () => { try { return resolveLauncher({ env: { SB_LAUNCHER: setting('SB_LAUNCHER') } }); } catch (e) { return e.message; } };
 const launcherText = (l) => (l === 'systemd' ? 'systemd (one user unit per session)' : l === 'detached' ? 'detached (one background process per session, no systemd needed)' : l);
 
@@ -82,6 +97,8 @@ function settings(tools, resolver) {
     if (at && (t.bin === 'agy' || at !== path.join(HOME, '.local/bin', t.bin))) out[t.env] = at;
   }
   if (resolver) out.SB_POLICY_RESOLVER = resolver;
+  const only = onlyBoss();
+  if (only && !setting('SB_DEFAULT_BOSS')) out.SB_DEFAULT_BOSS = only; // the switch on the page starts there
   return out;
 }
 
@@ -101,10 +118,13 @@ function report() {
   row('Model policy', linked ? `linked: ${linked}${fs.existsSync(linked) ? '' : ' (that file is missing, so no new worker can start)'}` : 'not linked (SB_POLICY_RESOLVER)');
   row('Standing rules', rulesInUse() ? `in use: ${OWN_RULES}` : fs.existsSync(NEW_RULES) ? `written, not in use yet: ${NEW_RULES}` : 'not installed (optional)');
   row('Gemini rules', fs.existsSync(rulesFile()) ? rulesFile() : 'not written yet');
+  row('Codex rules', fs.existsSync(codexRulesFile()) ? codexRulesFile() : 'not written yet');
+  row('New chats go to', `${setting('SB_DEFAULT_BOSS') || 'claude'}, until the switch on the page is used${!setting('SB_DEFAULT_BOSS') && onlyBoss() ? ` (setup would set SB_DEFAULT_BOSS=${onlyBoss()})` : ''}`);
   const keys = Object.keys(parseDotenv(readEnvFile()));
   row('.env', fs.existsSync(DOTENV_FILE) ? `${DOTENV_FILE} (${keys.length ? keys.join(', ') : 'empty'})` : 'none (optional)'); // names only: a value may be a secret
   row('Web page', built() ? 'built' : 'not built yet (npm run build)');
-  if (!find('codex')) console.log(`\n${NO_CODEX}`);
+  const note = reviewNote();
+  if (note) console.log(`\n${note}`);
 }
 
 function dryRun() {
@@ -113,13 +133,15 @@ function dryRun() {
   steps.push(linked ? `Model policy: already linked (${linked}), kept.` : brain ? `Starter brain: ${brain}.` : `Model policy: offer to link ${RESOLVER}`);
   if (!brain) steps.push(rulesInUse() ? 'Standing rules: already in use, kept.' : `Standing rules: offer to run: node brain/install.mjs   It writes ${NEW_RULES}, and leaves a CLAUDE.md of yours as it is.`);
   steps.push(`Gemini rules (when Gemini is on): run: node scripts/gemini-rules.mjs   It writes ${rulesFile()}`);
+  steps.push(`Codex rules (when Codex is on): run: node scripts/codex-rules.mjs   It writes ${codexRulesFile()}`);
   const { added } = mergeDotenv(readEnvFile(), settings(TOOLS, linked || brain ? null : RESOLVER));
   steps.push(added.length ? `.env: add ${added.join(', ')}. Lines already there stay as they are.` : '.env: nothing to add.');
   if (!packages()) steps.push('Packages: run: npm ci');
   steps.push(built() ? 'Web page: already built.' : 'Web page: run: npm run build');
   console.log(`Setup would do this on ${osName}. Nothing was changed.\n`);
   steps.forEach((s, i) => console.log(`  ${i + 1}. ${s}`));
-  if (!find('codex')) console.log(`\n${NO_CODEX}`);
+  const note = reviewNote();
+  if (note) console.log(`\n${note}`);
 }
 
 if (check) { report(); process.exit(0); }
@@ -171,14 +193,15 @@ async function install(t) {
 /** Where the owner's files are now that setup is through. `activeResolver`: the one just linked, should .env not have it. */
 function filesCheatSheet(activeResolver) {
   const g = resolveGuidePaths({
-    repoRoot: ROOT, claudeMd: OWN_RULES, geminiRules: rulesFile(), policyResolver: setting('SB_POLICY_RESOLVER') || activeResolver || '',
+    repoRoot: ROOT, claudeMd: OWN_RULES, geminiRules: rulesFile(), codexRules: codexRulesFile(), policyResolver: setting('SB_POLICY_RESOLVER') || activeResolver || '',
     dataDir: setting('SB_DATA') || path.join(HOME, '.local/share/switchboard'), workerModel: setting('SB_WORKER_MODEL') || 'opus', workerEffort: setting('SB_WORKER_EFFORT') || 'high',
   });
-  const { claudeMd, geminiRules, constitution, modelPolicy } = g;
+  const { claudeMd, geminiRules, codexRules, constitution, modelPolicy } = g;
   const line = (label, text, ...notes) => [`  ${label.padEnd(20)}${text}`, ...notes.filter(Boolean).map((n) => `  ${''.padEnd(20)}${n}`)].join('\n');
   return ['Where your files and knowledge live\n',
     line('Standing rules', `${claudeMd.path} (${{ active: 'active', staged: 'written, not active', missing: 'not created yet' }[claudeMd.status]})`, claudeMd.stagedPath && `Written to ${claudeMd.stagedPath}`),
     line('Gemini rule sheet', `${geminiRules.path} (${geminiRules.status === 'active' ? 'active' : 'not created yet'})`, 'After changing your rules: node scripts/gemini-rules.mjs'),
+    line('Codex rule sheet', `${codexRules.path} (${codexRules.status === 'active' ? 'active' : 'not created yet'})`, 'After changing your rules: node scripts/codex-rules.mjs'),
     line('Knowledge triggers', `${constitution.path} (${{ active: 'active', bundled: 'bundled, not imported by your CLAUDE.md yet', missing: 'not found' }[constitution.status]})`,
       'Keep private playbooks outside this clone, and give each one a row with its absolute path in Section 8.'),
     line('Model policy', modelPolicy.status === 'custom_resolver' ? `${modelPolicy.resolver} (custom resolver, which manages the policy file)`
@@ -225,14 +248,15 @@ if (osName === 'WSL') console.log('This looks like WSL 1. Switchboard is meant f
 if (!find('git')) console.log('git is not installed. Claude works better with it.');
 
 heading('1. The AI tools');
+console.log(`${ANY_ONE}\n`);
 const on = [];
 for (const t of TOOLS) {
   const at = find(t.bin);
   if (at) { console.log(`${t.name}: already installed (${at}).`); on.push({ ...t, fresh: false }); continue; }
   if (await yes(`${t.name} is not installed (${t.use}). Install it?`) && await install(t)) on.push({ ...t, fresh: true });
 }
-if (!on.some((t) => t.bin === 'claude')) console.log('\nWithout Claude Code, Switchboard starts but no Claude chat can run.');
-if (!on.some((t) => t.bin === 'codex')) console.log(`\n${NO_CODEX}`);
+const has = (bin) => on.some((t) => t.bin === bin), note = reviewNote(has);
+if (note) console.log(`\n${note}`);
 
 heading('2. Signing in');
 for (const t of on) {
@@ -256,7 +280,7 @@ else if (!brain && await yes('Let its model policy (brain/fleet/model-policy.jso
 if (!brain && rulesInUse()) console.log(`Standing rules already in use: ${OWN_RULES}`);
 else if (!brain) {
   const again = fs.existsSync(NEW_RULES);
-  console.log(`\nStanding rules for both bosses. They are written to ${NEW_RULES}; a CLAUDE.md of yours is backed up and left as it is.`);
+  console.log(`\nStanding rules for every boss. They are written to ${NEW_RULES}; a CLAUDE.md of yours is backed up and left as it is.`);
   if (await yes(again ? 'They were written before. Write them again, over that file?' : 'Write them?', !again)) {
     const name = await ask('What should the agents call you? (Enter for "the operator") ');
     // Called, not run as a command: there a name such as --undo would be an order.
@@ -265,12 +289,16 @@ else if (!brain) {
       if (fs.existsSync(OWN_RULES)) console.log(`\nTo use them, copy the sections you want into ${OWN_RULES}, with the last line as it is.`);
       else console.log(`\nTo use them:   mv -n ${NEW_RULES} ${OWN_RULES}`);
     } catch (e) { console.log(`The standing rules were not installed: ${e.message}\nSetup goes on without them.`); }
-    console.log('After any change to your CLAUDE.md, write the Gemini sheet again:   node scripts/gemini-rules.mjs');
+    console.log('After any change to your CLAUDE.md, write the Gemini and Codex sheets again:   node scripts/gemini-rules.mjs; node scripts/codex-rules.mjs');
   }
 }
-if (on.some((t) => t.bin === 'agy')) {
+if (has('agy')) {
   console.log('\nThe rule sheet for Gemini chats, from gemini/ and your ~/.claude/CLAUDE.md:');
   runHere(process.execPath, ['scripts/gemini-rules.mjs']);
+}
+if (has('codex')) {
+  console.log('\nThe rule sheet for Codex chats, from codex/ and your ~/.claude/CLAUDE.md:');
+  runHere(process.execPath, ['scripts/codex-rules.mjs']);
 }
 
 heading('4. Settings (.env)');

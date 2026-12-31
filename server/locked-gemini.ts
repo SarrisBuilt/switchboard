@@ -97,9 +97,19 @@ export function prepareLockedGeminiEnv(opts: { home: string; dataDir: string; no
   // The normal app folder has the owner's own settings: never written from here.
   if (!/^[\w-]+$/.test(appDataDir) || appDataDir === 'antigravity-cli') throw new Error('Bad app folder for a locked Gemini chat');
   if (!opts.allowedNames.every((n) => LOCKED_SERVER_NAME.test(n))) throw new Error('Bad tool server name for a locked Gemini chat');
-  const main = path.join(opts.home, '.gemini', 'antigravity-cli'), app = path.join(opts.home, '.gemini', appDataDir);
-  const privateDir = (dir: string) => { fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); fs.chmodSync(dir, 0o700); };
+  prepareAppFolder(opts.home, appDataDir, LOCKED_SETTINGS);
 
+  const cwd = path.join(opts.dataDir, 'locked-work');
+  const gateScript = writeGate(cwd, 'locked-gate', gateSource(opts.allowedNames), opts.nodeBin);
+  checkGate(opts.nodeBin, gateScript, opts.allowedNames);
+  return { appDataDir, cwd, gateScript };
+}
+
+const privateDir = (dir: string) => { fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); fs.chmodSync(dir, 0o700); };
+
+/** An app folder of agy's apart from the owner's normal one: the owner's sign-in by link, these settings, and no room for tool descriptions. */
+export function prepareAppFolder(home: string, appDataDir: string, settings: object): string {
+  const main = path.join(home, '.gemini', 'antigravity-cli'), app = path.join(home, '.gemini', appDataDir);
   privateDir(app);
   for (const name of ['antigravity-oauth-token-unified', 'installation_id', 'jetski_state.pbtxt', 'telemetry_force_disabled']) {
     const from = path.join(main, name), to = path.join(app, name), tmp = `${to}.${process.pid}.tmp`;
@@ -111,7 +121,7 @@ export function prepareLockedGeminiEnv(opts: { home: string; dataDir: string; no
     fs.symlinkSync(from, tmp);
     fs.renameSync(tmp, to);
   }
-  atomicJson(path.join(app, 'settings.json'), LOCKED_SETTINGS);
+  atomicJson(path.join(app, 'settings.json'), settings);
 
   // agy writes each MCP tool's description here for the model to read with read_file, which is denied. With nowhere to
   // write, it hands the model the tools directly. Opened only when there is something to clear: another locked chat may be starting.
@@ -125,14 +135,17 @@ export function prepareLockedGeminiEnv(opts: { home: string; dataDir: string; no
     fs.chmodSync(mcp, 0o500);
   }
   if ((fs.statSync(mcp).mode & 0o777) !== 0o500) throw new Error('The locked phone\'s MCP folder could not be made read-only, so this chat was not started');
+  return app;
+}
 
-  const cwd = path.join(opts.dataDir, 'locked-work'), agents = path.join(cwd, '.agents');
+/** A work folder that holds only the script agy runs before every tool, and the hook that names it. */
+export function writeGate(cwd: string, name: string, source: string, nodeBin: string): string {
+  const agents = path.join(cwd, '.agents');
   privateDir(cwd); privateDir(agents);
-  const gateScript = path.join(agents, 'locked-gate.mjs'), tmp = `${gateScript}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, gateSource(opts.allowedNames), { mode: 0o700 });
+  const gateScript = path.join(agents, `${name}.mjs`), tmp = `${gateScript}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, source, { mode: 0o700 });
   fs.renameSync(tmp, gateScript);
-  atomicJson(path.join(agents, 'hooks.json'), { 'locked-gate': { PreToolUse: [{ matcher: '.*',
-    hooks: [{ type: 'command', command: `${shellQuote(opts.nodeBin)} ${shellQuote(gateScript)}`, timeout: 5 }] }] } });
-  checkGate(opts.nodeBin, gateScript, opts.allowedNames);
-  return { appDataDir, cwd, gateScript };
+  atomicJson(path.join(agents, 'hooks.json'), { [name]: { PreToolUse: [{ matcher: '.*',
+    hooks: [{ type: 'command', command: `${shellQuote(nodeBin)} ${shellQuote(gateScript)}`, timeout: 5 }] }] } });
+  return gateScript;
 }

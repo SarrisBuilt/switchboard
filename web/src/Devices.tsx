@@ -152,7 +152,7 @@ function PasscodePick() {
         <div className="flex-1 font-bold">Voice passcode</div>
         <div className="text-xs text-mute">{!now ? '' : now.configured ? `Configured · ${now.ttlMin} min` : 'Not set'}</div>
       </div>
-      <div className="mb-2 text-xs text-mute">Say “unlock” and this to your locked phone, and {nameOf('claude')} and {nameOf('gemini')} work as if it were unlocked for that many minutes. Letters and numbers, 4 to 80.</div>
+      <div className="mb-2 text-xs text-mute">Say “unlock” and this to your locked phone, and every chat works as if it were unlocked for that many minutes. Letters and numbers, 4 to 80.</div>
       {byVoice ? <div className="text-xs text-mute">Unlock the phone itself to change this.</div> : (
         <form className="flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); if (ok && !busy) void change(saveVoicePasscode(phrase, min)); }}>
           <input type="password" autoComplete="off" value={phrase} maxLength={200} onChange={(e) => setPhrase(e.target.value)} placeholder={now?.configured ? 'New passcode' : 'Passcode'} aria-label="Voice passcode" className={`min-w-0 flex-1 ${FIELD}`} />

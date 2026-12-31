@@ -12,15 +12,16 @@ import { randomUUID, createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { WebSocket } from 'ws';
 import type { HealthItem, HealthSession, HealthSnapshot } from '../server/health.ts';
+import { judgeHead } from './provider-fixtures.ts';
 import { stripSummary, subsystemName, dueIn } from '../web/src/health-view.ts';
 
 const port = await new Promise<number>((done) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as net.AddressInfo).port; s.close(() => done(p)); }); });
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-health-'));
 const PUB = 'chat.example.com';
-// The judge of progress.ts, played by a script that prints what this file holds.
-const verdict = path.join(dir, 'verdict.json'), policy = path.join(dir, 'policy.mjs'), claude = path.join(dir, 'claude');
+// The judge of progress.ts, played by a script whose answer is what this file holds.
+const verdict = path.join(dir, 'verdict.txt'), policy = path.join(dir, 'policy.mjs'), claude = path.join(dir, 'claude');
 fs.writeFileSync(policy, 'console.log(JSON.stringify({ model: "haiku", effort: null }));');
-fs.writeFileSync(claude, `#!/bin/sh\ncat > /dev/null\ncat '${verdict}'\n`, { mode: 0o755 });
+fs.writeFileSync(claude, `#!${process.execPath}\n${judgeHead}const fs = require('node:fs'); fs.readFileSync(0); answer(fs.readFileSync(${JSON.stringify(verdict)}, 'utf8'));\n`, { mode: 0o755 });
 // Set before the server modules load: they read the environment once.
 Object.assign(process.env, {
   SB_DATA: dir, SB_RUN: path.join(dir, 'run'), SB_PORT: String(port), SB_ROUTER_CMD: '', SB_CLAUDE_DIR: path.join(dir, 'claude-home'), SB_CWD: dir,
@@ -113,7 +114,7 @@ test('progress: a judge that cannot answer counts, a verdict clears it, and chat
   const chats = new Map<string, any>();
   let onRead = (_id: string) => {};
   const catalog = Object.assign(new EventEmitter(), { ids: () => [...chats.keys()], view: (id: string) => chats.get(id) ?? null, touch() {}, snapshot: async (id: string) => { onRead(id); return { list: [{ key: 'u', k: 'user', at: 1, text: 'Do it' }] }; } }) as any;
-  const say = (result: string) => fs.writeFileSync(verdict, JSON.stringify({ result }));
+  const say = (result: string) => fs.writeFileSync(verdict, result);
   say('no idea');
   for (const id of ['p1', 'p2']) chats.set(id, view(id));
   assert.equal(await judge(catalog, undefined, health), 2);
@@ -743,7 +744,8 @@ test('an outbox that cannot be read is an error, pushed once, and ready again wh
   t.after(() => { effectsDb.list = list; });
   const down = (await read()).body as HealthSnapshot;
   assert.equal(down.state, 'error');
-  assert.deepEqual(down.problems.map((q) => [q.id, q.detail]), [['subsystem:outbox:heartbeat', 'Database error: disk I/O error'], ['subsystem:outbox:worker_result', 'Database error: disk I/O error'], ['subsystem:outbox:worker_retry', 'Database error: disk I/O error']]);
+  // By name: they are listed newest first, and two found a millisecond apart may stand either way round.
+  assert.deepEqual(down.problems.map((q) => [q.id, q.detail]).sort(), [['subsystem:outbox:heartbeat', 'Database error: disk I/O error'], ['subsystem:outbox:worker_result', 'Database error: disk I/O error'], ['subsystem:outbox:worker_retry', 'Database error: disk I/O error']]);
   await p.until((x) => x.state === 'error', 'the page is told too');
   assert.ok((h.effects as any).timer, 'tried again by itself');
   const before = reads;

@@ -4,7 +4,7 @@ import { useSyncExternalStore } from 'react';
 import type { Fleet } from './tape';
 import type { BossFilter } from './boss-filter';
 import { applyEvent, openTarget, stillCurrent } from './drawer';
-import { DEFAULT_NAMES, fullNameOf, nameOf, setNames } from './called';
+import { DEFAULT_NAMES, chatBoss, fullNameOf, isBoss, nameOf, setNames, type Boss } from './called';
 import { updateBuildFor } from './reload';
 import { createLockGuard, nextLockState, phoneLockFrom, reconcileServerLock } from './lock-guard';
 import type { DeliveryIssue, HealthSnapshot } from './health-view';
@@ -19,6 +19,7 @@ export type Item = {
   mid?: string; bi?: number;
 };
 export type Session = {
+  boss?: Boss; // who runs it, for good; absent from a server that does not say (called.ts chatBoss)
   provider?: 'claude' | 'codex' | 'gemini'; retryAt?: number | null; codexThreadId?: string | null;
   id: string; title: string; name: string | null; claudeTitle: string; liveName: string;
   firstPrompt: string; lastPrompt: string; groupId: string | null; pinned: boolean; archived: boolean;
@@ -64,8 +65,13 @@ export function geminiOf(s: { model: string; effort: string }, fams: GeminiFamil
   const lvl = /-(low|medium|high|xhigh)$/.exec(m)?.[1] ?? 'high';
   return { fam, effort: !fam.efforts.length ? '' : fam.efforts.includes(s.effort) ? s.effort : fam.efforts.includes(lvl) ? lvl : fam.efforts[fam.efforts.length - 1] };
 }
+// A Codex chat's choices: the models the hub names, each with the reasoning efforts it takes (server/provider-state.ts).
+export type CodexModel = { id: string; efforts: string[] };
+const CODEX_FALLBACK: CodexModel[] = ['gpt-6-astra', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna'].map((id) => ({ id, efforts: EFFORTS })).concat({ id: 'gpt-5.5', efforts: EFFORTS.filter((e) => e !== 'max') });
+/** The efforts a Codex model takes; the first model's when none is picked, that being the default. */
+export const codexEfforts = (model: string | null | undefined, models: CodexModel[]): string[] => (model ? models.find((m) => m.id === model)?.efforts : models[0]?.efforts) ?? EFFORTS;
 // A saved setup (server/crew.ts): the launch choices used together, an extra instruction, and a note on when to use it.
-export type Setup = { id: string; name: string; boss: 'claude' | 'gemini'; model: string | null; effort: string | null; mode: string | null; prompt: string; notes: string };
+export type Setup = { id: string; name: string; boss: Boss; model: string | null; effort: string | null; mode: string | null; prompt: string; notes: string };
 export const MODES: [string, string][] = [
   ['bypassPermissions', 'Skip permissions'],
   ['auto', 'Auto (Claude judges what is safe)'],
@@ -83,7 +89,7 @@ export type Pending = {
   state: 'sending' | 'sent' | 'accepted' | 'failed' | 'unknown';
   payload: { media_type: string; data: string }[];
   files?: AttachedFile[]; // already saved on the server, so they survive a reload
-  isNew?: { name?: string; groupId?: string; model?: string; effort?: string; mode?: string; contextId?: string; setupId?: string; boss?: 'claude' | 'gemini' }; // first message of a session created here
+  isNew?: { name?: string; groupId?: string; model?: string; effort?: string; mode?: string; contextId?: string; setupId?: string; boss?: Boss }; // first message of a session created here
   imagesLost?: boolean; // its image data did not survive a reload, so it cannot be resent as-is
 };
 // A search hit to show: the item to scroll to and the searched words to mark in it.
@@ -117,7 +123,7 @@ export type { GuidePaths } from './guide';
 
 /** What every worker is held to (server/worker-policy.ts). */
 export type WorkerPolicyInfo = { version: number; tools: string[]; mcpServers: number };
-/** The Gemini rule sheet on disk beside what its sources give now (server/gemini-rules.ts). */
+/** A boss's rule sheet (Gemini's or Codex's) on disk beside what its sources give now (server/gemini-rules.ts). */
 export type RulesPreview = { status: 'current' | 'stale' | 'missing' | 'unreadable'; detail: string; path: string; liveText: string | null; assembledText: string | null; chars: number; sources: string[] };
 
 /** Which list the sidebar shows: everything by group, what is going on now, or all by time. */
@@ -156,7 +162,7 @@ type State = {
   showOlder: Record<string, boolean>;
   // What a new session can be started with background on (null = this instance offers none).
   contexts: { label: string; items: { id: string; name: string }[] } | null;
-  newDraft: { name: string; groupId: string | null; contextId: string | null; model: string; effort: string; mode: string; gmodel: string; geffort: string; setupId: string | null }; // gmodel ('auto' too), geffort: the pick for a chat Gemini runs
+  newDraft: { name: string; groupId: string | null; contextId: string | null; model: string; effort: string; mode: string; gmodel: string; geffort: string; cmodel: string; ceffort: string; setupId: string | null }; // gmodel ('auto' too), geffort: the pick for a chat Gemini runs; cmodel, ceffort: for one Codex runs ('' = its default)
   // Background attached by a link (#/new?context=<id>) instead of the picker; linking = still being looked up.
   linked: { id: string; name: string } | null;
   linking: boolean;
@@ -177,11 +183,12 @@ type State = {
   guide: GuidePaths | null; // where the owner's files live; null = not told yet, or the phone is locked
   defaultCwd: string; // where new chats start; '' the same
   // The master switch: who runs every chat made from now on. The whole screen takes that boss's look.
-  boss: 'claude' | 'gemini';
+  boss: Boss;
   // What each boss is called (the server's setting). App.tsx watches it; everything else asks called.ts.
-  names: Record<'claude' | 'gemini', string>;
+  names: Record<Boss, string>;
   setups: Setup[];
   gemini: GeminiFamily[];
+  codexModels: CodexModel[];
   // A newer web build than this page's own, once the server has one (App.tsx reloads when it is safe).
   updateBuild: string | null;
 };
@@ -193,18 +200,18 @@ let state: State = {
   connected: false, everConnected: false, loaded: false, sessions: {}, groups: [], rate: null, health: null, fleet: undefined,
   current: null, conv: null, drawerId: null, drawerConv: null, toasts: [], query: '', hits: null,
   sidebarTab: ['active', 'recent'].includes(saved.sidebarTab) ? saved.sidebarTab : 'all',
-  bossFilter: ['gemini', 'claude'].includes(saved.bossFilter) ? saved.bossFilter : 'all',
+  bossFilter: isBoss(saved.bossFilter) ? saved.bossFilter : 'all',
   collapsed: saved.collapsed ?? {}, showArchived: false, showOlder: {},
   // The last launch choices stick on this device.
   contexts: null,
   // Auto (per message) is the default from the release that brought it; a choice made after that sticks.
-  newDraft: { name: '', groupId: null, contextId: null, model: saved.autoSeen ? saved.launch?.model ?? 'auto' : 'auto', effort: saved.launch?.effort ?? '', mode: saved.launch?.mode ?? 'bypassPermissions', gmodel: saved.geminiAutoSeen ? saved.launch?.gmodel ?? 'auto' : 'auto', geffort: saved.launch?.geffort ?? 'high', setupId: null },
+  newDraft: { name: '', groupId: null, contextId: null, model: saved.autoSeen ? saved.launch?.model ?? 'auto' : 'auto', effort: saved.launch?.effort ?? '', mode: saved.launch?.mode ?? 'bypassPermissions', gmodel: saved.geminiAutoSeen ? saved.launch?.gmodel ?? 'auto' : 'auto', geffort: saved.launch?.geffort ?? 'high', cmodel: saved.launch?.cmodel ?? 'auto', ceffort: saved.launch?.ceffort ?? '', setupId: null },
   linked: null, linking: false,
   drafts: {}, outbox: {}, newId: crypto.randomUUID(),
   phoneLocked: !!(window as unknown as { SwitchboardPhone?: unknown }).SwitchboardPhone,
   voiceUntil: null, voicePasscodeConfigured: false, passcodePrompt: null,
   lockGen: 0, workerPolicy: null, guide: null, defaultCwd: '',
-  boss: 'claude', names: DEFAULT_NAMES, setups: [], gemini: GEMINI_FALLBACK, updateBuild: null,
+  boss: 'claude', names: DEFAULT_NAMES, setups: [], gemini: GEMINI_FALLBACK, codexModels: CODEX_FALLBACK, updateBuild: null,
 };
 const listeners = new Set<() => void>();
 function set(patch: Partial<State> | ((s: State) => Partial<State>)) {
@@ -224,8 +231,8 @@ export function useStore<T>(sel: (s: State) => T): T {
   return useSyncExternalStore((l) => { listeners.add(l); return () => listeners.delete(l); }, () => sel(state));
 }
 function persistUi() {
-  const { model, effort, mode, gmodel, geffort } = state.newDraft;
-  try { localStorage.setItem('sb.ui', JSON.stringify({ sidebarTab: state.sidebarTab, bossFilter: state.bossFilter, collapsed: state.collapsed, launch: { model, effort, mode, gmodel, geffort }, autoSeen: true, geminiAutoSeen: true })); } catch { /* private mode */ }
+  const { model, effort, mode, gmodel, geffort, cmodel, ceffort } = state.newDraft;
+  try { localStorage.setItem('sb.ui', JSON.stringify({ sidebarTab: state.sidebarTab, bossFilter: state.bossFilter, collapsed: state.collapsed, launch: { model, effort, mode, gmodel, geffort, cmodel, ceffort }, autoSeen: true, geminiAutoSeen: true })); } catch { /* private mode */ }
 }
 
 // ---------- toasts ----------
@@ -395,12 +402,12 @@ function onMessage(m: any) {
     case 'inboxSend': phone?.postMessage(JSON.stringify({ op: 'reply', id: m.op, phone: m.phone, item: m.id, text: m.text })); return;
     case 'phoneAsk': phone?.postMessage(JSON.stringify({ ...m.args, op: m.kind, id: m.op })); return;
     case 'hello': {
-      const n = { claude: String(m.names?.claude || DEFAULT_NAMES.claude), gemini: String(m.names?.gemini || DEFAULT_NAMES.gemini) };
-      setNames(n.claude, n.gemini, m.names?.heard);
+      const n = { claude: String(m.names?.claude || DEFAULT_NAMES.claude), gemini: String(m.names?.gemini || DEFAULT_NAMES.gemini), codex: String(m.names?.codex || DEFAULT_NAMES.codex) };
+      setNames(n.claude, n.gemini, m.names?.heard, n.codex);
       // A browser page that disconnected before a sibling locked learns the sign-in's authoritative lock state on reconnect.
       if (!phone && typeof m.locked === 'boolean') applyPhoneLock(m.locked, false, m.voiceUntil ?? null);
       // The phone app's page connects as locked (connect): unlocked, its health, workers' limits and a list again are right behind this.
-      set({ loaded: true, voicePasscodeConfigured: m.voicePasscode === true, passcodePrompt: m.passcodePrompt ?? null, sessions: byId(m.sessions), health: state.phoneLocked ? null : (m.health ?? null), workerPolicy: state.phoneLocked ? null : (m.workerPolicy ?? null), guide: state.phoneLocked ? null : (m.guide ?? null), defaultCwd: state.phoneLocked ? '' : (typeof m.defaultCwd === 'string' ? m.defaultCwd : ''), groups: m.groups, rate: m.rate, via: m.via ?? 'local', publicOrigin: m.publicOrigin ?? '', pushKey: m.pushKey ?? '', compact: { ...NO_RULE, ...(m.compact ?? {}) }, router: !!m.router, boss: m.boss === 'gemini' ? 'gemini' : 'claude', names: n, setups: Array.isArray(m.setups) ? m.setups : [], gemini: Array.isArray(m.gemini) && m.gemini.length ? m.gemini : GEMINI_FALLBACK });
+      set({ loaded: true, voicePasscodeConfigured: m.voicePasscode === true, passcodePrompt: m.passcodePrompt ?? null, sessions: byId(m.sessions), health: state.phoneLocked ? null : (m.health ?? null), workerPolicy: state.phoneLocked ? null : (m.workerPolicy ?? null), guide: state.phoneLocked ? null : (m.guide ?? null), defaultCwd: state.phoneLocked ? '' : (typeof m.defaultCwd === 'string' ? m.defaultCwd : ''), groups: m.groups, rate: m.rate, via: m.via ?? 'local', publicOrigin: m.publicOrigin ?? '', pushKey: m.pushKey ?? '', compact: { ...NO_RULE, ...(m.compact ?? {}) }, router: !!m.router, boss: isBoss(m.boss) ? m.boss : 'claude', names: n, setups: Array.isArray(m.setups) ? m.setups : [], gemini: Array.isArray(m.gemini) && m.gemini.length ? m.gemini : GEMINI_FALLBACK, codexModels: Array.isArray(m.codexModels) && m.codexModels.length ? m.codexModels : CODEX_FALLBACK });
       if (!phone) restoreDrawer(); // there it comes back with that list
       void syncAlerts();
       void loadFleet();
@@ -434,7 +441,7 @@ function onMessage(m: any) {
       return;
     }
     case 'groups': set({ groups: m.groups }); return;
-    case 'boss': set((s) => ({ boss: m.boss === 'gemini' ? 'gemini' : 'claude', newDraft: { ...s.newDraft, setupId: null } })); return; // a setup belongs to one boss
+    case 'boss': set((s) => ({ boss: isBoss(m.boss) ? m.boss : 'claude', newDraft: { ...s.newDraft, setupId: null } })); return; // a setup belongs to one boss
     case 'setups': set({ setups: Array.isArray(m.setups) ? m.setups : [] }); return;
     case 'gemini': if (Array.isArray(m.gemini) && m.gemini.length) set({ gemini: m.gemini }); return;
     case 'rate': set({ rate: m.rate }); return;
@@ -734,9 +741,9 @@ export type SendOutcome = 'ok' | 'failed' | 'unknown';
  * `as`: a new chat for this boss whatever the master switch says; only a message that names one passes it, spoken (voice.ts) or
  * typed on New (the server reads a typed name for itself, http.ts 'new').
  * `bg`: send to this chat without opening it (an id no chat has yet starts one), for the half of a spoken message that
- * calls the other boss too. A chat started that way takes the New screen's model, level and mode, and none of the rest.
+ * calls another boss too. A chat started that way takes the New screen's model, level and mode, and none of the rest.
  */
-export async function sendMessage(text: string, images: Draft['images'], files: AttachedFile[] = [], uuid: string = crypto.randomUUID(), as?: 'claude' | 'gemini', bg?: string): Promise<SendOutcome> {
+export async function sendMessage(text: string, images: Draft['images'], files: AttachedFile[] = [], uuid: string = crypto.randomUUID(), as?: Boss, bg?: string): Promise<SendOutcome> {
   const cur = bg ?? state.current;
   if (!cur) return 'failed';
   const isNewBg = !!bg && !state.sessions[bg];
@@ -754,11 +761,12 @@ export async function sendMessage(text: string, images: Draft['images'], files: 
     if (!bg) { id = state.newId; set({ newId: crypto.randomUUID() }); }
     const d = bg ? { ...state.newDraft, name: '', groupId: null, contextId: null, setupId: null } : state.newDraft;
     const locked = state.phoneLocked;
-    const g = (as ?? state.boss) === 'gemini'; // Gemini runs this one: its own model and level
-    const setup = state.setups.find((x) => x.id === d.setupId && x.boss === (g ? 'gemini' : 'claude')); // the other boss's setup stays out of it
+    const by = as ?? state.boss; // who runs this one: each boss has its own model and level
+    const setup = state.setups.find((x) => x.id === d.setupId && x.boss === by); // another boss's setup stays out of it
     // Auto under Gemini goes out as Auto with no level, also where no judge is set up: a level beside it would hold the chat there (http.ts 'new').
-    const pick = !g ? { model: d.model, effort: d.effort } : { model: d.gmodel, effort: d.gmodel === 'auto' ? '' : d.geffort };
-    pend.isNew = { name: d.name.trim() || undefined, groupId: d.groupId || undefined, contextId: (!locked && d.contextId) || undefined, model: pick.model || undefined, effort: pick.effort || undefined, mode: d.mode || undefined, setupId: (!locked && setup?.id) || undefined, ...(as ? { boss: as } : {}) };
+    const pick = by === 'gemini' ? { model: d.gmodel, effort: d.gmodel === 'auto' ? '' : d.geffort }
+      : by === 'codex' ? { model: d.cmodel, effort: d.cmodel === 'auto' || !codexEfforts(d.cmodel, state.codexModels).includes(d.ceffort) ? '' : d.ceffort } : { model: d.model, effort: d.effort };
+    pend.isNew = { name: d.name.trim() || undefined, groupId: d.groupId || undefined, contextId: (!locked && d.contextId) || undefined, model: pick.model || undefined, effort: pick.effort || undefined, mode: (by === 'codex' && d.mode === 'auto' ? 'manual' : d.mode) || undefined, setupId: (!locked && setup?.id) || undefined, ...(as ? { boss: as } : {}) };
     if (!bg) set({ newDraft: { ...d, name: '', groupId: null, contextId: null, setupId: null }, linked: null });
     setOutbox(id, () => [pend]);
     if (!bg) select(id);
@@ -790,7 +798,7 @@ async function deliver(id: string, pend: Pending): Promise<SendOutcome> {
   // does not, it may have moved since this was sent. Not known: the filter goes.
   else if (pend.isNew && state.bossFilter !== 'all') {
     const made = state.sessions[id];
-    if ((r.boss ?? (made ? made.provider === 'gemini' ? 'gemini' : 'claude' : pend.isNew.boss)) !== state.bossFilter) setBossFilter('all');
+    if ((r.boss ?? (made ? chatBoss(made) : pend.isNew.boss)) !== state.bossFilter) setBossFilter('all');
   }
   return outcome;
 }
@@ -854,13 +862,15 @@ export async function dismissHealthCrash(id: string) {
   const r = await request({ t: 'healthDismiss', id });
   if (!r.ok) toast(r.error, { level: 'error' });
 }
-export async function refreshHealthRules() {
+/** Whose rule sheet: Claude has none, it reads CLAUDE.md itself. */
+export type SheetBoss = 'gemini' | 'codex';
+export async function refreshHealthRules(boss: SheetBoss = 'gemini') {
   if (lockedOut('manage system health')) return;
-  const r = await request({ t: 'healthRefreshRules' });
-  if (r.ok) toast(`Gemini rules refreshed. New ${nameOf('gemini')} chats start with them.`); else toast(r.error, { level: 'error' });
+  const r = await request({ t: 'healthRefreshRules', ...(boss === 'codex' ? { boss } : {}) });
+  if (r.ok) toast(`${DEFAULT_NAMES[boss]} rules refreshed. New ${nameOf(boss)} chats start with them.`); else toast(r.error, { level: 'error' });
 }
 /** Both texts of the rule sheet. Null when the phone is locked, or locked before they came. Throws what went wrong otherwise. */
-export const loadRulesPreview = (): Promise<RulesPreview | null> => rulesGuard.run((signal) => fetch('/api/rules/preview', { signal }).then(async (r) => {
+export const loadRulesPreview = (boss: SheetBoss = 'gemini'): Promise<RulesPreview | null> => rulesGuard.run((signal) => fetch(`/api/rules/preview${boss === 'codex' ? '?boss=codex' : ''}`, { signal }).then(async (r) => {
   const j = await r.json().catch(() => null);
   if (!r.ok || !j) throw new Error(j?.error ?? 'The rules could not be loaded.');
   return j as RulesPreview;
@@ -1027,9 +1037,9 @@ export async function answerOption(id: string, ref: string, letter: string, uuid
   }
 }
 /** Flip the master switch. Every device hears of it from the server. */
-export async function setBoss(boss: 'claude' | 'gemini') {
+export async function setBoss(boss: Boss) {
   const j = await post('/api/boss', { boss });
-  if (j) { set({ boss: j.boss }); const b = j.boss === 'gemini' ? 'gemini' : 'claude'; toast(`${fullNameOf(b)} is the boss. New chats run with ${nameOf(b)}; open chats keep their boss.`); }
+  if (j) { set({ boss: j.boss }); const b: Boss = isBoss(j.boss) ? j.boss : 'claude'; toast(`${fullNameOf(b)} is the boss. New chats run with ${nameOf(b)}; open chats keep their boss.`); }
 }
 /** A saved setup's choices go into the new-chat form, where they can still be changed; its extra instruction goes with the chat. */
 export function applySetup(id: string | null) {
@@ -1039,6 +1049,7 @@ export function applySetup(id: string | null) {
   // A setup that names only a level means it: under Auto it would do nothing, so the default model is picked with it.
   const gmodel = s.model ?? (s.effort && state.newDraft.gmodel === 'auto' ? 'gemini-4-neon' : null);
   setNewDraft(s.boss === 'gemini' ? { setupId: s.id, mode, ...(gmodel ? { gmodel } : {}), ...(s.effort ? { geffort: s.effort } : {}) }
+    : s.boss === 'codex' ? { setupId: s.id, mode, cmodel: s.model ?? '', ceffort: s.effort ?? '' }
     : { setupId: s.id, mode, model: s.model ?? '', effort: s.effort ?? '' });
 }
 export async function saveSetup(setup: Partial<Setup>, signal?: AbortSignal) {

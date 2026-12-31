@@ -2,7 +2,7 @@
 
 Use this overlay when **Gemini** (or another non-Claude model) can be switched on as the interactive boss, **Claude** is limited to writing code, and **Codex** reviews code, runs the thinking stages, and does independent fact checks.
 
-Switchboard already puts its own version of this sheet (`gemini/boss.md` and `gemini/tools.md` at the top of this repository) above your standing rules, so do not add this one there. For any other harness, prepend it to your copy of `rules/CLAUDE.template.md`, in the rules given to the non-Claude boss only.
+Switchboard already puts its own version of this sheet above your standing rules, one for each boss that is not Claude: `gemini/boss.md` and `gemini/tools.md` for Gemini, `codex/boss.md` and `codex/tools.md` for Codex, all at the top of this repository. So do not add this one there. Each of them also says how that boss works alone, with no other provider installed: it runs every stage on its own subagents, and its plan checks, reviews and fact checks go to a fresh, isolated, read-only pass (`scripts/fresh-review.mjs`), never to the chat that did the work. For any other harness, prepend it to your copy of `rules/CLAUDE.template.md`, in the rules given to the non-Claude boss only.
 
 Replace `<BOSS_NAME>` (default: `Gemini`) and `<CODER_NAME>` (default: `Claude`) with your own configured assistant names.
 

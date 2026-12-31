@@ -645,7 +645,7 @@ test('on screen: New belongs to nobody, a name typed first picks who and brings 
 
   // The list: one boss's chats, their workers with them, and no empty groups but those of All.
   const pill = (name: string) => all(root).find((e) => e.tagName === 'BUTTON' && e.hasAttribute('aria-pressed') && new RegExp(`^${name} \\d+$`).test(e.textContent))!;
-  assert.deepEqual(['All', 'Gemini', 'Claude'].map((n) => pill(n).textContent), ['All 4', 'Gemini 1', 'Claude 3']);
+  assert.deepEqual(['All', 'Gemini', 'Claude', 'Codex'].map((n) => pill(n).textContent), ['All 4', 'Gemini 1', 'Claude 3', 'Codex 0']);
   const group = (name: string) => all(root).some((e) => e.tagName === 'BUTTON' && new RegExp(`${name} ?\\d+$`).test(e.textContent)); // its heading in the list, not its place in New's own choices
   assert.ok(group('Empty one') && says('Plan the launch') && says('Pantry for the week'));
   click(pill('Gemini')); await settle();
@@ -674,4 +674,68 @@ test('on screen: New belongs to nobody, a name typed first picks who and brings 
     wire.hear({ t: 'res', rid: asked.rid, ok: true, boss: by }); await settle();
     assert.equal(P.get().bossFilter, filter, `${by}'s chat, the switch now on ${now}`);
   }
+});
+
+test('on screen: Codex on the switch, in New with models and efforts of its own, and in the menu of a chat it runs, never in one it stands in on', async (t) => {
+  furnish(doc, g); loc.hash = '#/new';
+  const { createElement } = await import('react'), { createRoot } = await import('react-dom/client');
+  const { App } = await load('App.tsx?codex'), P = await load('store.ts?codex');
+  const lines = Line.all.length, root = new MiniElement(doc, 'div'), app1 = createRoot(root as any);
+  t.after(async () => { app1.unmount(); await tick(20); });
+  app1.render(createElement(App, null)); await until(() => Line.all.length > lines, 'its line');
+  const wire = Line.all.at(-1)!, OWN = crypto.randomUUID(), STAND = crypto.randomUUID(), look = (doc as any).documentElement.dataset, sent: any[] = [];
+  const settle = async () => { for (let i = 0; i < 6; i++) { await tick(5); for (const m of wire.sent.splice(0)) { if (!['sub', 'unsub', 'seen', 'ping', 'lock'].includes(m.t)) sent.push(m); wire.hear({ t: 'res', rid: m.rid, ok: true, ...(m.t === 'sub' ? { items: [], start: 0, overlay: null } : {}) }); } } };
+  const says = (what: string) => root.textContent.includes(what), buttons = () => all(root).filter((e) => e.tagName === 'BUTTON');
+  const list = [chat(OWN, 'Rename the parser', { provider: 'codex', boss: 'codex', model: 'gpt-5.5', effort: 'low', codexThreadId: 'th' }), chat(STAND, 'Carry on for Claude', { provider: 'codex', boss: 'claude', retryAt: Date.now() + 3600_000 })];
+  const setups = [{ id: 'x1', name: 'Deep Codex', boss: 'codex', model: 'gpt-5.6-sol', effort: 'max', mode: 'manual', prompt: '', notes: '' }, { id: 'c1', name: 'Claude one', boss: 'claude', model: null, effort: null, mode: null, prompt: '', notes: '' }];
+  const codexModels = [{ id: 'gpt-6-astra', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] }, { id: 'gpt-5.6-sol', efforts: ['low', 'medium', 'high', 'xhigh', 'max'] }, { id: 'gpt-5.5', efforts: ['low', 'medium', 'high', 'xhigh'] }];
+  wire.open(); app({ op: 'lock', locked: false });
+  wire.hear({ ...hello(), boss: 'codex', names: { claude: 'Claude', gemini: 'Gemini', codex: 'Dex' }, codexModels, locked: false, setups, sessions: list, groups: [] }); wire.hear({ t: 'sessions', sessions: list }); await settle();
+  assert.deepEqual([P.get().boss, P.get().names.codex], ['codex', 'Dex']);
+
+  // The switch and the pills, each in the name the owner gave.
+  const radios = () => buttons().filter((e) => e.getAttribute('role') === 'radio');
+  assert.deepEqual(radios().map((e) => [e.textContent, e.getAttribute('aria-checked')]), [['Gemini', 'false'], ['Claude', 'false'], ['Dex', 'true']]);
+  assert.ok(buttons().some((e) => e.textContent === 'Dex 1') && buttons().some((e) => e.textContent === 'Claude 1'));
+
+  // New: its own model, effort and permissions, none of the others'.
+  P.select('new'); await settle();
+  const labels = () => all(root).filter((e) => e.tagName === 'LABEL'), field = (l: string) => labels().find((e) => e.textContent.startsWith(l))!.options.map((o) => o.textContent);
+  assert.deepEqual(field('Model'), ['Auto', 'Default', 'gpt-6-astra', 'gpt-5.6-sol', 'gpt-5.5']);
+  assert.ok(!field('Permissions').some((x) => /^Auto/.test(x)) && field('Permissions').includes('Manual approvals'));
+  assert.ok(field('Setup').includes('Deep Codex') && !field('Setup').includes('Claude one'));
+  assert.ok(says('Default: Dex') && says('"Dex," to route by name'));
+  P.setNewDraft({ cmodel: 'gpt-5.5', ceffort: 'max' }); await settle();
+  assert.deepEqual(field('Effort'), ['Default', 'low', 'medium', 'high', 'xhigh'], 'only those this model has');
+  const send = async (text: string) => { P.select('new'); P.setDraft('new', { text, images: [], files: [] }); await settle(); click(all(root).find((e) => e.getAttribute('aria-label') === 'Send')!); await settle(); return sent.findLast((m) => m.t === 'new'); };
+  const first = await send('Fix it');
+  assert.deepEqual([first.model, first.effort, first.boss], ['gpt-5.5', undefined, undefined], 'a level it does not have is not sent');
+  P.setNewDraft({ mode: 'auto', cmodel: 'auto', ceffort: 'high' });
+  const auto = await send('Dex, fix it');
+  assert.deepEqual([auto.model, auto.effort, auto.mode, auto.boss], ['auto', undefined, 'manual', 'codex']);
+  P.select('new'); P.applySetup('x1'); await settle();
+  assert.deepEqual((({ cmodel, ceffort, mode, setupId }) => [cmodel, ceffort, mode, setupId])(P.get().newDraft), ['gpt-5.6-sol', 'max', 'manual', 'x1']);
+  assert.equal(JSON.parse(store.get('sb.ui')!).launch.cmodel, 'gpt-5.6-sol', 'kept on this device');
+
+  // A chat it runs: green, no word of a fallback, and a menu that is its own.
+  P.select(OWN); await settle();
+  assert.equal(look.boss, 'codex');
+  assert.ok(!says('Continuing with Codex') && !says('This chat started with') && says('low'));
+  click(all(root).find((e) => e.getAttribute('aria-label') === 'Session actions')!); await settle();
+  const items = () => all((doc as any).body).concat(all(root)).filter((e) => e.tagName === 'BUTTON').map((e) => e.textContent.trim());
+  for (const s of ['Model: gpt-5.5', 'Effort: low', 'Permissions: Skip permissions']) assert.ok(items().some((x) => x.startsWith(s)), `${s}: ${items().join(' | ').slice(0, 900)}`);
+  assert.ok(!items().some((x) => /plan mode|Compact now/i.test(x)));
+
+  // One it only stands in on: Claude's, and says so.
+  P.select(STAND); await settle();
+  assert.equal(look.boss, 'claude');
+  assert.ok(says('Continuing with Codex.') && says('Try Claude next message') && says('This chat started with Claude'));
+  P.setBossFilter('codex'); await settle();
+  assert.ok(says('Rename the parser') && !buttons().some((e) => e.textContent.includes('Carry on for Claude') && e.hasAttribute('data-sid')));
+  P.setBossFilter('all');
+
+  // Locked: said before they try, with who can answer instead.
+  app({ op: 'lock', locked: true }); wire.hear({ t: 'lock', on: true, voiceUntil: null }); P.select('new'); await settle();
+  assert.ok(says("Dex cannot be held to a locked phone's limits.") && says('Dex cannot answer a locked phone.'));
+  app({ op: 'lock', locked: false }); wire.hear({ t: 'lock', on: false, voiceUntil: null }); await settle();
 });

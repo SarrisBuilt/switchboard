@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { execFile } from 'node:child_process';
 import { config, projectDirFor } from './config.ts';
-import { journalPath, quotaFailure, readProviderState } from './provider-state.ts';
+import { CODEX_DEFAULT_MODEL, isBoss, journalPath, quotaFailure, readProviderState, sessionBoss, type Boss } from './provider-state.ts';
 import { loginEnv } from './env.ts';
 import { UserError } from './errors.ts';
 import { assertSocketPathFits, ensureSafeRunDir, resolveLauncher, spawnDetached } from './platform.ts';
@@ -77,6 +77,7 @@ export type BgTask = { task_id: string; description?: string; task_type?: string
  */
 export const working = (tasks: unknown): BgTask[] => (Array.isArray(tasks) ? tasks.filter((t) => !t?.ambient) : []);
 export type Runtime = {
+  boss: Boss; // who runs this chat, for good (provider-state.ts sessionBoss)
   provider: 'claude' | 'codex' | 'gemini'; providerFallback: boolean; shimVersion: number; workerPolicy: number; retryAt: number | null; codexThreadId: string | null;
   id: string;
   state: 'starting' | 'running' | 'stopping';
@@ -175,7 +176,7 @@ const userLine = (uuid: string, content: unknown[]) => JSON.stringify({ type: 'u
 
 /**
  * Everything a launch hands its shim (the config file it reads once): flags, environment, fallback and, for a chat Gemini
- * runs, its side of it. Pure but for the chat's stored rows, so what a chat is really started with can be checked.
+ * or Codex runs, its side of it. Pure but for the chat's stored rows, so what a chat is really started with can be checked.
  * `lockedToken`: what one answering the locked phone asks for the unlock with (Runtime); no other is given one.
  */
 export function buildClaudeLaunch(id: string, opts: StartOpts, extra: { args: string[]; env: Record<string, string> }, login: Record<string, string>, files: { sock: string; exitFile: string }, lockedToken: string | null = null) {
@@ -186,7 +187,8 @@ export function buildClaudeLaunch(id: string, opts: StartOpts, extra: { args: st
   const locked = launch.mode === LOCKED;
   const mixedParent = opts.fork && fs.existsSync(journalPath(config.dataDir, opts.fork.from)) ? opts.fork : null;
   const council = isWorker ? null : crew.councilServer(id, launch.mode);
-  const persona = hasPersona() ? { hook: PERSONA_HOOK, name: config.geminiName, swearFile: SWEAR_FILE } : undefined;
+  const chatBoss = sessionBoss(readProviderState(config.dataDir, id));
+  const persona = hasPersona() ? { hook: PERSONA_HOOK, name: chatBoss === 'codex' ? config.codexName : config.geminiName, swearFile: SWEAR_FILE, ...(chatBoss === 'codex' ? { boss: chatBoss } : {}) } : undefined;
   const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
     '--include-partial-messages', '--replay-user-messages',
     // Headless transport for anything claude must ask a person: questions, plan approval,
@@ -197,7 +199,8 @@ export function buildClaudeLaunch(id: string, opts: StartOpts, extra: { args: st
     ...(opts.name ? ['--name', opts.name] : []),
     // The council's tools, beside whatever tool servers Claude is set up with.
     ...(council ? ['--mcp-config', JSON.stringify({ mcpServers: { council } })] : []),
-    ...(isWorker ? stripWorkerOverrides(config.claudeArgs) : config.claudeArgs),
+    // A Codex chat reads its model and effort from these flags, so Claude's defaults stay out of them.
+    ...(isWorker ? stripWorkerOverrides(config.claudeArgs) : chatBoss === 'codex' ? [] : config.claudeArgs),
     // Per-session choices last, so they win over instance-wide defaults.
     ...execFlags(launch)];
   const finalArgs = [...args, ...extra.args];
@@ -212,19 +215,24 @@ export function buildClaudeLaunch(id: string, opts: StartOpts, extra: { args: st
   return { id, ...files, cwd: opts.cwd, bin: config.claudeBin, args: finalArgs, env: finalEnv, workerPolicy: isWorker ? WORKER_POLICY : 0,
     // A locked chat never falls back to Codex: Codex has no tool-free mode and could run commands.
     // Nor does a worker (crew.ts): it is Claude on the model sheet's pick, and a used-up limit is reported to its boss instead.
-    fallback: { enabled: config.quotaFallback && !locked && !isWorker, dataDir: config.dataDir, source: path.join(projectDirFor(opts.cwd), `${id}.jsonl`),
+    // A chat Codex runs has nothing to fall back from: Claude never answers in it.
+    fallback: { enabled: config.quotaFallback && !locked && !isWorker && chatBoss !== 'codex', dataDir: config.dataDir, source: path.join(projectDirFor(opts.cwd), `${id}.jsonl`),
       codexBin: config.codexBin, model: config.codexModel, mode: launch.mode || 'bypassPermissions',
       ...(mixedParent ? { seed: { file: journalPath(config.dataDir, mixedParent.from), at: mixedParent.at } } : {}) },
     // A chat made while the master switch was on Gemini, or that called it by name (http.ts 'new'): Google's tool runs it, never Claude.
     // One answering the locked phone gets the locked tool servers and nothing else (locked-gemini.ts).
-    ...(readProviderState(config.dataDir, id).provider === 'gemini'
+    ...(chatBoss === 'gemini'
       ? { gemini: locked ? { name: config.geminiName, persona, bin: config.geminiBin, model: config.geminiModel, rules: '', bridge: '', ids: crew.gemini.ids(), council: null, workspace: [], extra: '', locked: true, lockedMcp: config.lockedMcp }
         : { name: config.geminiName, persona, bin: config.geminiBin, model: config.geminiModel, rules: config.geminiRules, bridge: config.claudeBridge, ids: crew.gemini.ids(), council,
           // Google Workspace and Asana: never for a locked chat or a worker (crew.ts workspaceServers).
           workspace: crew.workspaceServers(id, launch.mode),
           extra: p?.setup_prompt ? crew.setupNote(p.setup_prompt) : '',
           // The boss tools go to a chat the owner started, never to a worker: a worker cannot start workers.
-          ...(isWorker ? {} : { crew: { script: config.bossMcp, url: `http://localhost:${config.port}`, token: crew.crewToken(id) } }) } } : {}) };
+          ...(isWorker ? {} : { crew: { script: config.bossMcp, url: `http://localhost:${config.port}`, token: crew.crewToken(id) } }) } } : {}),
+    // One made under Codex, or that called it by name: Codex runs it, never Claude. It has no tool-free mode, so one that is
+    // locked is refused before anything starts (provider.ts startCodex, http.ts sendInto).
+    ...(chatBoss === 'codex' ? { codex: { name: config.codexName, persona, bin: config.codexBin, model: config.codexModel || CODEX_DEFAULT_MODEL, rules: config.codexRules, bridge: locked ? '' : config.claudeBridge, council,
+      workspace: crew.workspaceServers(id, launch.mode), extra: p?.setup_prompt ? crew.setupNote(p.setup_prompt) : '', locked } } : {}) };
 }
 
 export class Engine extends EventEmitter {
@@ -274,7 +282,8 @@ export class Engine extends EventEmitter {
     rt.effort = opts.launch?.effort ?? null;
     rt.locked = opts.launch?.mode === LOCKED;
     rt.lockedToken = rt.locked ? crypto.randomBytes(32).toString('hex') : null;
-    rt.provider = readProviderState(config.dataDir, id).provider; // a Gemini chat is one from its first moment on screen
+    const st = readProviderState(config.dataDir, id);
+    rt.provider = st.provider; rt.boss = sessionBoss(st); // a Gemini or Codex chat is one from its first moment on screen
     this.runtimes.set(id, rt);
     this.emit('state', id);
 
@@ -301,7 +310,7 @@ export class Engine extends EventEmitter {
   private blank(id: string, sock: string, exitFile: string, state: Runtime['state']): Runtime {
     return {
       id, state, sock, exitFile, conn: null, pid: null, lastSeq: 0, helloSeq: 0, inFlight: 0,
-      provider: 'claude', providerFallback: false, shimVersion: 0, workerPolicy: 0, retryAt: null, codexThreadId: null,
+      boss: 'claude', provider: 'claude', providerFallback: false, shimVersion: 0, workerPolicy: 0, retryAt: null, codexThreadId: null,
       turn: false, pending: new Map(), bgTasks: [], slash: [], permissionMode: '', effort: null, locked: null, lockedToken: null, sawUnlockTool: false, controls: new Map(),
       queries: new Set(), titled: false, titling: false, titleTries: 0, ctx: null, ctxStale: true, turnGen: 0, compacting: false, didCompact: false, compactFrom: 0,
       lastActivity: Date.now(), startedAt: Date.now(), overlay: null, mid: '', model: '', acks: new Map(), userCids: new Set(), overlayTimer: null,
@@ -405,6 +414,7 @@ export class Engine extends EventEmitter {
     rt.workerPolicy = typeof h.workerPolicy === 'number' ? h.workerPolicy : 0; // a shim from before workers were isolated does not say
     if (typeof h.locked === 'boolean') rt.locked = h.locked; // one that does not say stays unknown, never taken for unlocked
     rt.provider = h.provider === 'codex' || h.provider === 'gemini' ? h.provider : 'claude';
+    rt.boss = isBoss(h.boss) ? h.boss : sessionBoss({ provider: rt.provider }); // a shim from before Codex could be the boss does not say
     rt.retryAt = h.retryAt ?? null; rt.codexThreadId = h.threadId ?? null;
     if (h.model) rt.model = h.model;
     if (typeof h.effort === 'string') rt.effort = h.effort;
@@ -466,6 +476,7 @@ export class Engine extends EventEmitter {
       case 'system':
         if (e.subtype === 'provider') {
           rt.provider = e.provider === 'codex' || e.provider === 'gemini' ? e.provider : 'claude';
+          if (isBoss(e.boss)) rt.boss = e.boss;
           rt.pid = e.pid ?? rt.pid; rt.retryAt = e.retryAt ?? null; rt.codexThreadId = e.threadId ?? null;
           if (e.model) rt.model = e.model;
           if (typeof e.effort === 'string') rt.effort = e.effort; // the shim's record, e.g. after its Fable fallback

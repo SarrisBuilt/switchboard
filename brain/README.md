@@ -1,6 +1,6 @@
 # Switchboard's Starter Brain
 
-A minimal, domain-neutral brain for disciplined multi-agent work: standing rules, a Layer-0 constitution, and one policy that decides which model runs which job. Switchboard uses it for dual-boss operation, and it works on its own with Claude Code.
+A minimal, domain-neutral brain for disciplined multi-agent work: standing rules, a Layer-0 constitution, and one policy that decides which model runs which job. Switchboard uses it whichever boss runs a chat (Claude, Gemini or Codex), and it works on its own with Claude Code.
 
 Codex is optional: without it, the rules send its reviews and fact checks to a fresh, read-only Claude Opus session.
 
@@ -59,12 +59,13 @@ node /absolute/path/to/switchboard/brain/install.mjs --undo
 
 ## Connect Switchboard
 
-**Standing rules.** Claude chats read `~/.claude/CLAUDE.md` by themselves. Gemini chats get a rule sheet that joins `gemini/boss.md` and `gemini/tools.md` (at the top of this repository) with your `~/.claude/CLAUDE.md`, and replaces the constitution's import line with the constitution itself. Write the sheet after every change to any of them:
+**Standing rules.** Claude chats read `~/.claude/CLAUDE.md` by themselves. Gemini chats get a rule sheet that joins `gemini/boss.md` and `gemini/tools.md` (at the top of this repository) with your `~/.claude/CLAUDE.md`, and replaces the constitution's import line with the constitution itself. Codex chats get the same from `codex/boss.md` and `codex/tools.md`. Write the sheet after every change to any of them:
 
 ```bash
 cd /absolute/path/to/switchboard
 node scripts/gemini-rules.mjs
 node scripts/gemini-rules.mjs --check
+node scripts/codex-rules.mjs           # the same for Codex chats, with the same --check
 ```
 
 System health -> Refresh in the app does the same. When the import names a file that is not there, the sheet is not written and the old one stays.

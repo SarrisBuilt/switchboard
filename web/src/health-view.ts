@@ -16,7 +16,7 @@ export type HealthSnapshot = {
 };
 
 export const SUBSYSTEM_LABEL: Record<string, string> = {
-  'outbox:worker_result': 'Worker notices', 'outbox:heartbeat': 'Heartbeats', outbox: 'Delivery outbox', progress: 'Progress judge', filing: 'Auto-filer', search: 'Search index', rules: 'Gemini rules',
+  'outbox:worker_result': 'Worker notices', 'outbox:heartbeat': 'Heartbeats', outbox: 'Delivery outbox', progress: 'Progress judge', filing: 'Auto-filer', search: 'Search index', rules: 'Gemini rules', codex_rules: 'Codex rules',
   'outbox:worker_retry': 'Worker retry queue', worker_retries: 'Worker retries',
 };
 export const subsystemName = (name: string): string => SUBSYSTEM_LABEL[name] ?? name;

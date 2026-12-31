@@ -13,8 +13,8 @@ import { backfillDueOrigins } from './crew.ts';
 import { Effects } from './effects.ts';
 import { HealthBoard, FailureCounter, type HealthEntry } from './health.ts';
 import { attachHealth as attachSearchHealth } from './search.ts';
-import { rulesMonitor } from './gemini-rules.ts';
-import { resolveLauncher } from './platform.ts';
+import { codexRulesMonitor, rulesMonitor } from './gemini-rules.ts';
+import { isRunnable, resolveLauncher } from './platform.ts';
 
 // The health board: each part below claims its own line on it and is the only one that writes there.
 const health = new HealthBoard();
@@ -36,15 +36,21 @@ await engine.recover();
 await catalog.start();
 await backfillDueOrigins(catalog);
 voiceGroup('gemini'); // Gemini's chatting group sits beside Claude's from the start; made once, never twice
+if (isRunnable(config.codexBin)) voiceGroup('codex'); // Codex's too where Codex is installed; elsewhere it is made with its first chat
 const effects = new Effects(undefined, health);
 // The rule sheet new Gemini chats start with: read again at every tick, and rewritten from the System health panel.
 const rulesEntry = health.claim('rules');
 healthEntries.push(rulesEntry);
-const { syncRules, refreshRules, previewRules } = rulesMonitor(rulesEntry, config.geminiRules, () => meta.get('boss') === 'gemini');
+const { syncRules, refreshRules, previewRules } = rulesMonitor(rulesEntry, config.geminiRules, () => (meta.get('boss') ?? config.defaultBoss) === 'gemini');
 syncRules();
+// The same for Codex's.
+const codexRulesEntry = health.claim('codex_rules');
+healthEntries.push(codexRulesEntry);
+const codexRules = codexRulesMonitor(codexRulesEntry, config.codexRules, () => (meta.get('boss') ?? config.defaultBoss) === 'codex');
+codexRules.syncRules();
 const retryHealth = health.claim('worker_retries', { state: 'ready', detail: 'Idle', at: Date.now() });
 healthEntries.push(retryHealth);
-const server = startServer(catalog, engine, ownership, effects, health, { syncRules, refreshRules, previewRules, retryHealth });
+const server = startServer(catalog, engine, ownership, effects, health, { syncRules, refreshRules, previewRules, codexRules, retryHealth });
 // Alerts for devices with the app closed: a session finished, or wants an answer.
 engine.on('alert', (id: string, what: string) => {
   alertAll({ id, title: catalog.view(id)?.title ?? 'A session', body: what }).catch((e) => console.error(`push failed: ${e.message}`));
@@ -64,6 +70,7 @@ const timers = [setInterval(() => {
   engine.refreshStale();
   for (const id of engine.idle()) if (!ownership.busy(id)) ownership.exclusive(id, () => engine.stopIfIdle(id)).catch(() => {});
   syncRules();
+  codexRules.syncRules();
 }, config.tickMs).unref()];
 
 // Left unfinished: quiet chats are read a few at a time, so the list knows which work never finished.

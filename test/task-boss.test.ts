@@ -24,11 +24,11 @@ else console.log('about ' + id);
 `);
 const TAIL = 'tail.test', OWNER = 'owner@example.com', PUB = 'chat.example.com';
 // Set before the server modules load: they read the environment once.
-Object.assign(process.env, { SB_DATA: dir, SB_PORT: String(port), SB_ROUTER_CMD: '', SB_POLICY_RESOLVER: '', SB_WORKER_MODEL: '', SB_WORKER_EFFORT: '', SB_CLAUDE_NAME: '', SB_GEMINI_NAME: '', SB_CLAUDE_VOICE_ID: 'voiceClaude01', SB_GEMINI_VOICE_ID: 'voiceGemini01', SB_CONTEXT_CMD: `${process.execPath} ${cmd}`, SB_TAILNET_HOST: TAIL, SB_OWNER: OWNER, SB_PUBLIC_ORIGIN: `https://${PUB}` });
+Object.assign(process.env, { SB_DATA: dir, SB_PORT: String(port), SB_ROUTER_CMD: '', SB_POLICY_RESOLVER: '', SB_WORKER_MODEL: '', SB_WORKER_EFFORT: '', SB_CLAUDE_BIN: process.execPath, SB_CODEX_NAME: '', SB_DEFAULT_BOSS: '', SB_CLAUDE_NAME: '', SB_GEMINI_NAME: '', SB_CLAUDE_VOICE_ID: 'voiceClaude01', SB_GEMINI_VOICE_ID: 'voiceGemini01', SB_CONTEXT_CMD: `${process.execPath} ${cmd}`, SB_TAILNET_HOST: TAIL, SB_OWNER: OWNER, SB_PUBLIC_ORIGIN: `https://${PUB}` });
 const { startServer } = await import('../server/http.ts');
 const { meta, authDb, prefs, groups, voiceGroupId, voiceGroupIdsFor } = await import('../server/db.ts');
 const { sweep } = await import('../server/filing.ts');
-const { statePath } = await import('../server/provider-state.ts');
+const { statePath, readProviderState, sessionBoss, atomicJson } = await import('../server/provider-state.ts');
 const auth = await import('../server/auth.ts');
 const { config } = await import('../server/config.ts');
 const { crewToken } = await import('../server/crew.ts');
@@ -69,11 +69,12 @@ async function page(via: Via, locked = false) {
   return { ws, ask };
 }
 
-/** Makes a typed chat under the given master switch and says who runs it (a Gemini chat has its state file). */
-async function made(via: Via, master: 'claude' | 'gemini', extra: object) {
+/** Makes a typed chat under the given master switch and says who runs it (a Gemini or Codex chat has its state file). */
+type Boss = 'claude' | 'gemini' | 'codex';
+async function made(via: Via, master: Boss, extra: object) {
   return (await make(via, master, extra)).by;
 }
-async function make(via: Via, master: 'claude' | 'gemini', extra: object, text = 'Work on this task', locked = false) {
+async function make(via: Via, master: Boss, extra: object, text = 'Work on this task', locked = false) {
   meta.set('boss', master);
   const p = await page(via, locked);
   try {
@@ -82,7 +83,7 @@ async function make(via: Via, master: 'claude' | 'gemini', extra: object, text =
     const r = await p.ask({ t: 'new', id, uuid: randomUUID(), text, ...extra });
     assert.equal(r.ok, true, r.error);
     assert.ok(started.includes(id), 'the chat started');
-    const by = fs.existsSync(statePath(dir, id)) ? 'gemini' : 'claude';
+    const by = fs.existsSync(statePath(dir, id)) ? sessionBoss(readProviderState(dir, id)) : 'claude';
     assert.equal(r.boss, by, 'the page is told who runs it');
     return { id, by };
   } finally { p.ws.close(); }
@@ -164,9 +165,76 @@ test('socket: who runs a new chat a chat opened for a task asks for', async (t) 
     assert.deepEqual(await got('claude', { model: 'carbon', effort: 'low' }, 'Gemini, hello'), ['gemini', 'carbon', 'low', 1]);
     assert.deepEqual(await got('claude', { model: 'opus', effort: 'low' }, 'Gemini, hello'), ['gemini', 'gemini-4-neon', null, 0]);
   });
-  await t.test('the two chatting groups are apart', () => {
-    assert.ok(voiceGroupId('claude') && voiceGroupId('gemini'));
-    assert.notEqual(voiceGroupId('claude'), voiceGroupId('gemini'));
+  await t.test('Codex: by the switch, by a task, by name; its record says it is the boss, and its model, effort and mode are its own', async () => {
+    const got = async (master: Boss, extra: object, text?: string) => { const c = await make('local', master, extra, text), p = prefs.get(c.id); return [c.by, p?.model, p?.effort, p?.route_pin, p?.perm_mode]; };
+    assert.deepEqual(await got('codex', {}), ['codex', null, null, 1, null]);
+    assert.deepEqual(await got('codex', { model: 'auto', effort: 'high' }), ['codex', null, null, 0, null]);
+    assert.deepEqual(await got('codex', { model: 'gpt-5.6-sol', effort: 'max', mode: 'acceptEdits' }), ['codex', 'gpt-5.6-sol', 'max', 1, 'acceptEdits']);
+    assert.deepEqual(await got('claude', { contextId: 'task:42', boss: 'codex' }), ['codex', null, null, 1, null]);
+    assert.deepEqual(await got('claude', { model: 'opus', effort: 'low' }, 'Codex, hello'), ['codex', null, null, 0, null], 'a page that filled in Claude\'s model');
+    assert.deepEqual(await got('codex', { model: 'gpt-6-astra' }, 'Claude, hello'), ['claude', null, null, 0, null]);
+    assert.deepEqual(await got('codex', { model: 'gpt-6-astra' }, 'Gemini, hello'), ['gemini', 'gemini-4-neon', null, 0, null]);
+    assert.equal(await made('local', 'claude', { boss: 'codex' }), 'claude', 'asked for, but typed and no task');
+    const c = await make('local', 'codex', {});
+    assert.deepEqual(readProviderState(dir, c.id), { provider: 'codex', boss: 'codex' });
+    const said = await make('local', 'claude', { boss: 'codex' }, SPOKEN);
+    assert.deepEqual([said.by, prefs.get(said.id)?.group_id], ['codex', voiceGroupId('codex')]);
+    const p = await page('local');
+    try {
+      meta.set('boss', 'codex');
+      for (const [extra, why] of [[{ mode: 'auto' }, /Auto permissions exist only in a Claude chat/], [{ model: 'gpt 6; x' }, /Unknown model/], [{ model: 'gpt-5.5', effort: 'max' }, /gpt-5\.5 has no max effort/], [{ effort: 'huge' }, /Unknown effort/]] as const) {
+        const id = randomUUID(), r = await p.ask({ t: 'new', id, uuid: randomUUID(), text: 'x', ...extra });
+        assert.match(r.error, why);
+        assert.deepEqual([prefs.get(id), fs.existsSync(statePath(dir, id))], [undefined, false], 'and nothing of it is made');
+      }
+    } finally { p.ws.close(); }
+  });
+  await t.test('a locked phone never starts a Codex chat, nor talks into one, and neither leaves a trace', async () => {
+    for (const via of ['local', 'public'] as const) {
+      const before = prefs.all().length, groupsWere = groups.all().length;
+      const p = await page(via, true);
+      try {
+        for (const [master, extra, text] of [['codex', {}, 'Lights on'], ['claude', { boss: 'codex' }, SPOKEN], ['gemini', {}, 'Codex, lights on']] as const) {
+          meta.set('boss', master);
+          const id = randomUUID(), r = await p.ask({ t: 'new', id, uuid: randomUUID(), text, ...extra });
+          assert.match(r.error, /Codex cannot be held to a locked phone's limits\. Unlock your phone, or switch to Claude or Gemini\./, `${via}: ${text}`);
+          assert.deepEqual([prefs.get(id), fs.existsSync(statePath(dir, id)), started.includes(id)], [undefined, false, false]);
+        }
+        assert.deepEqual([prefs.all().length, groups.all().length], [before, groupsWere]);
+        // The switch is on Codex, a name still reaches another boss.
+        meta.set('boss', 'codex');
+        const id = randomUUID();
+        assert.equal((await p.ask({ t: 'new', id, uuid: randomUUID(), text: 'Gemini, lights on' })).boss, 'gemini');
+        prefs.set(id, { archived: 1 });
+      } finally { p.ws.close(); }
+    }
+    // Chats that are there already: one Codex runs, and one it stands in on until Claude's limit resets.
+    const own = await make('local', 'codex', {}), standIn = await make('local', 'claude', {});
+    atomicJson(statePath(dir, standIn.id), { provider: 'codex', retryAt: Date.now() + 60_000, hadCodex: true });
+    const p = await page('local', true), sent = started.length;
+    try {
+      for (const [id, why] of [[own.id, /Codex cannot be held to a locked phone's limits/], [standIn.id, /Codex runs this chat until Claude's limit resets, and it cannot be held/]] as const) {
+        const state = fs.readFileSync(statePath(dir, id), 'utf8'), row = prefs.get(id);
+        const r = await p.ask({ t: 'send', id, uuid: randomUUID(), text: 'Lights on' });
+        assert.match(r.error, why);
+        assert.deepEqual([started.length, fs.readFileSync(statePath(dir, id), 'utf8'), prefs.get(id)], [sent, state, row], 'not started, changed or put away');
+      }
+    } finally { p.ws.close(); }
+  });
+  await t.test('the switch takes each of the three and nothing else', async () => {
+    const flip = async (boss: unknown) => { const r = await fetch(`http://127.0.0.1:${port}/api/boss`, { method: 'POST', headers: { origin: `http://127.0.0.1:${port}`, 'content-type': 'application/json' }, body: JSON.stringify({ boss }) }); return [r.status, ((await r.json()) as any).boss]; };
+    assert.deepEqual(await flip('codex'), [200, 'codex']);
+    assert.deepEqual(await flip('claude'), [200, 'claude']);
+    for (const bad of ['astra', '', null, ['codex']]) assert.equal((await flip(bad))[0], 400);
+    meta.remove('boss');
+    const at = config.defaultBoss;
+    try {
+      for (const b of ['codex', 'gemini', 'claude'] as const) { config.defaultBoss = b; assert.equal(((await (await fetch(`http://127.0.0.1:${port}/api/boss`)).json()) as any).boss, b, 'never flipped: the setting'); }
+    } finally { config.defaultBoss = at; }
+  });
+  await t.test('the chatting groups are apart', () => {
+    assert.ok(voiceGroupId('claude') && voiceGroupId('gemini') && voiceGroupId('codex'));
+    assert.equal(new Set([voiceGroupId('claude'), voiceGroupId('gemini'), voiceGroupId('codex')]).size, 3);
   });
   // What the desktop talk keys ask, from this computer. A failure answer fails the test whatever its body says.
   const origin = `http://127.0.0.1:${port}`;
@@ -278,7 +346,7 @@ test('socket: who runs a new chat a chat opened for a task asks for', async (t) 
     const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`, { origin: `http://127.0.0.1:${port}` });
     try {
       const hello = await new Promise<any>((done, fail) => { ws.on('message', (d) => { const m = JSON.parse(String(d)); if (m.t === 'hello') done(m); }); ws.once('error', fail); });
-      assert.deepEqual(hello.names, { claude: 'Claude', gemini: 'Gemini', heard: { claude: '', gemini: '' } });
+      assert.deepEqual(hello.names, { claude: 'Claude', gemini: 'Gemini', codex: 'Codex', heard: { claude: '', gemini: '', codex: '' } });
     } finally { ws.close(); }
   });
   await t.test('with no model sheet set, a worker is offered on the two settings\' defaults', async () => {
@@ -286,7 +354,18 @@ test('socket: who runs a new chat a chat opened for a task asks for', async (t) 
     const origin = `http://127.0.0.1:${port}`;
     const r = await fetch(`${origin}/api/crew`, { method: 'POST', headers: { 'content-type': 'application/json', origin }, body: JSON.stringify({ sid: id, token: crewToken(id), tool: 'list_setups', args: {} }) });
     const { result } = await r.json() as any;
-    assert.deepEqual([result.workers[0].who, result.workers[0].model, result.workers[0].effort], ['claude', 'opus', 'high']);
+    assert.deepEqual([result.claude_available, result.workers[0].who, result.workers[0].model, result.workers[0].effort], [true, 'claude', 'opus', 'high']);
+    // With no Claude here: said where the boss looks, and a worker is refused at once instead of failing in its own chat.
+    const bin = config.claudeBin;
+    config.claudeBin = path.join(dir, 'no-claude');
+    try {
+      const call = async (tool: string, args: object) => (await fetch(`${origin}/api/crew`, { method: 'POST', headers: { 'content-type': 'application/json', origin }, body: JSON.stringify({ sid: id, token: crewToken(id), tool, args }) })).json() as any;
+      const none = (await call('list_setups', {})).result;
+      assert.equal(none.claude_available, false);
+      assert.match(none.workers[0].unavailable, /Claude Code is not installed/);
+      assert.match(none.also, /write the code yourself or with your own subagents\..*scripts\/fresh-review\.mjs --provider gemini$/);
+      assert.match((await call('start_worker', { who: 'claude', task: 'x' })).error, /no Claude worker can be started/);
+    } finally { config.claudeBin = bin; }
   });
   await t.test('the swear switch is not offered without a persona hook', async () => {
     assert.equal((await (await fetch(`http://127.0.0.1:${port}/api/swear`)).json() as any).available, false);

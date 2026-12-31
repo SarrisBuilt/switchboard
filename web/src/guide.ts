@@ -4,6 +4,7 @@
 export type GuidePaths = {
   claudeMd: { path: string; status: 'active' | 'staged' | 'missing'; stagedPath?: string };
   geminiRules: { path: string; status: 'active' | 'missing' };
+  codexRules?: { path: string; status: 'active' | 'missing' };
   constitution: { path: string; status: 'active' | 'bundled' | 'missing' };
   modelPolicy: { path: string | null; status: 'active' | 'custom_resolver' | 'bundled' | 'missing'; resolver?: string; fallback?: string };
   dataDir: { path: string };

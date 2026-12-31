@@ -1,4 +1,4 @@
-// The sidebar's "Show: All | Gemini | Claude" (web/src/boss-filter.ts): whose chat a chat is, the counts on the pills, and how it
+// The sidebar's "All | Gemini | Claude | Codex" (web/src/boss-filter.ts): whose chat a chat is, the counts on the pills, and how it
 // sits over the list's own views.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -34,8 +34,15 @@ test('a worker goes with its boss\'s chat, whoever runs the worker', () => {
 test('the pills count listed chats, never archived ones or other programs\' runs', () => {
   const xs = [chat('i1', { provider: 'gemini' }), chat('i2', { provider: 'gemini', archived: true }), chat('v1'), chat('v2', { provider: 'codex' }), chat('v3', { automation: true }),
     chat('w', { workerOf: 'i2' })]; // listed because its boss's chat is archived
-  assert.deepEqual(bossFilterCounts(xs, map(...xs)), { all: 4, gemini: 2, claude: 2 });
-  assert.deepEqual(bossFilterCounts([], {}), { all: 0, gemini: 0, claude: 0 });
+  assert.deepEqual(bossFilterCounts(xs, map(...xs)), { all: 4, gemini: 2, claude: 2, codex: 0 }, 'v2: Codex stands in for Claude there, so it stays Claude\'s');
+  assert.deepEqual(bossFilterCounts([], {}), { all: 0, gemini: 0, claude: 0, codex: 0 });
+});
+
+test('a chat Codex runs is Codex\'s; one it only stands in on, a Claude limit being used up, is Claude\'s', () => {
+  const own = chat('own', { provider: 'codex', boss: 'codex' }), standIn = chat('standIn', { provider: 'codex', boss: 'claude' }), old = chat('old', { provider: 'codex' }), gem = chat('gem', { provider: 'gemini', boss: 'gemini' });
+  const xs = [own, standIn, old, gem], all = map(...xs);
+  assert.deepEqual(xs.map((s) => ['claude', 'gemini', 'codex'].filter((b) => matchesBossFilter(s, b as any, all))), [['codex'], ['claude'], ['claude'], ['gemini']]);
+  assert.deepEqual(bossFilterCounts(xs, all), { all: 4, gemini: 1, claude: 2, codex: 1 });
 });
 
 test('over a view: each choice shows its part of it, and the two parts are the whole', () => {

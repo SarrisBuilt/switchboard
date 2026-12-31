@@ -13,13 +13,14 @@ import type { Change, SessionMeta } from './transcript.ts';
 import type { Registry } from './registry.ts';
 import type { Engine } from './engine.ts';
 import { DEFAULT_MODE, LOCKED, storedMode } from './launch.ts';
-import { providerDir, journalPath, readProviderState } from './provider-state.ts';
+import { CODEX_DEFAULT_MODEL, providerDir, journalPath, readProviderState, sessionBoss, type Boss } from './provider-state.ts';
 import { touch as touchSearch, invalidate as invalidateSearch } from './search.ts';
 import { heartbeats, settling, summarizeInteraction, workerRetryView, type WorkerRetryView } from './crew.ts';
 
 const beatOf = (id: string) => { const hb = heartbeats.get(id); return hb ? { every: hb.every, until: hb.until } : null; };
 
 export type SessionView = {
+  boss?: Boss;                  // who runs it, for good; its provider can be another one for a while (Codex, while a Claude limit is used up)
   provider?: 'claude' | 'codex' | 'gemini'; retryAt?: number | null; codexThreadId?: string | null;
   id: string;
   title: string;
@@ -376,7 +377,7 @@ export class Catalog extends EventEmitter {
     const m = f?.acc.m;
     const p = prefs.get(id);
     const rt = this.engine.runtimes.get(id);
-    const provider = readProviderState(config.dataDir, id);
+    const provider = readProviderState(config.dataDir, id), boss = rt?.boss ?? sessionBoss(provider);
     const rows = this.registry.forSession(id);
     const live = rows.filter((r) => r.alive && r.pid !== null && r.pid !== rt?.pid);
     if (!m && !rt && !rows.length && p?.created_by !== 'ui') return null;
@@ -413,7 +414,7 @@ export class Catalog extends EventEmitter {
     const lastAt = Math.max(m?.lastAt ?? 0, p?.created_at ?? 0);
     const createdHere = p?.created_by === 'ui';
     return {
-      provider: rt?.provider ?? provider.provider, retryAt: rt?.retryAt ?? provider.retryAt ?? null,
+      boss, provider: rt?.provider ?? provider.provider, retryAt: rt?.retryAt ?? provider.retryAt ?? null,
       codexThreadId: rt?.codexThreadId ?? provider.threadId ?? null,
       id, title, name: p?.name ?? null, claudeTitle, liveName: regName,
       firstPrompt: m?.firstPrompt ?? '', lastPrompt: m?.lastPrompt ?? '',
@@ -426,7 +427,7 @@ export class Catalog extends EventEmitter {
       // A failed move stays visible until the session runs somewhere again.
       error: own?.state === 'error' && !rt && !live.length ? own.detail : null,
       automation: m?.entrypoint === 'sdk-cli' && !createdHere && !rt,
-      createdHere, hasTranscript: !!f, model: rt?.model || (provider.provider === 'gemini' ? p?.model || provider.model || 'Gemini' : provider.provider === 'codex' ? provider.model || 'Codex' : p?.model) || '',
+      createdHere, hasTranscript: !!f, model: rt?.model || (provider.provider === 'gemini' ? p?.model || provider.model || 'Gemini' : boss === 'codex' ? p?.model || config.codexModel || CODEX_DEFAULT_MODEL : provider.provider === 'codex' ? provider.model || 'Codex' : p?.model) || '',
       mode: rt?.locked ? LOCKED : rt?.permissionMode || storedMode(p?.perm_mode) || DEFAULT_MODE, baseMode: storedMode(p?.perm_mode) || DEFAULT_MODE,
       effort: (rt ? rt.effort : p?.effort) ?? '', bgTasks,
       asking: rt?.pending.size ? [...rt.pending.values()][0].tool : null,

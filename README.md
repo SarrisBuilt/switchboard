@@ -1,8 +1,9 @@
 # Switchboard
 
-A free, MIT-licensed multi-agent chat harness for Claude Code and Gemini: names, groups, live
+A free, MIT-licensed multi-agent chat harness for Claude Code, Gemini and OpenAI Codex: names, groups, live
 status, isolated coding workers, cross-family reviews, and moving a session between a terminal
-tab and here. New chats can be run by Claude or by Gemini, chosen with one switch.
+tab and here. New chats can be run by Claude, by Gemini or by Codex, chosen with one switch. Any one of
+the three is enough to run it standalone.
 
 Built to handle complex multi-agent workloads while giving newcomers an approachable way to dip
 into real harness orchestration. Rather than paying around $200/mo for one provider's top tier,
@@ -17,18 +18,20 @@ tune Switchboard for entry-level plans.
 
 What sets it apart:
 
-- **Two bosses, one list.** Every chat is run by Claude or Gemini and keeps its boss. Show one boss's chats
-  with **Show: All | Gemini | Claude**, in whatever names you gave them.
-- **Auto-pick for both.** An optional lightweight judge rates each message; Claude chats step down to a fitted
-  model and effort, Gemini chats pick a thinking level.
+- **Three bosses, one list.** Every chat is run by Claude, Gemini or Codex and keeps its boss. Show one boss's
+  chats with **All | Gemini | Claude | Codex** above the list, in whatever names you gave them.
+- **One provider is enough.** With only Claude, only Gemini or only Codex installed you still get full
+  orchestration and an independent, read-only review of the work. See Starting with one provider below.
+- **Auto-pick for all three.** An optional lightweight judge rates each message; Claude chats step down to a fitted
+  model and effort, Gemini chats pick a thinking level, Codex chats a reasoning effort.
 - **Multi-provider checks and fallback.** Claude coding workers run beside Gemini chats, Codex (or a fresh
   read-only Claude Opus pass) reviews work independently, a 3-seat council advises on hard calls, and Claude
   quota limits automatically continue on Codex.
 - **Tap-to-answer decisions.** A reply that ends in lettered options gets a button for each.
 - **Voice that knows when to stop.** Talk, be read to, leave with "I'm done", and open a locked phone for a few
   minutes with a spoken passcode.
-- **A starter brain in the box.** Standing rules, a constitution and a model policy for both bosses, in `brain/`.
-- **A locked phone is a limited phone.** Any chat works from it, with a short list of tools, until it is unlocked.
+- **A starter brain in the box.** Standing rules, a constitution and a model policy for every boss, in `brain/`.
+- **A locked phone is a limited phone.** Any chat Claude or Gemini runs works from it, with a short list of tools, until it is unlocked.
 
 Clone it with `git clone https://github.com/SarrisBuilt/switchboard.git`.
 
@@ -52,8 +55,8 @@ Your own `~/.claude/CLAUDE.md` is never overwritten: the new rules are written b
 `npm run setup -- --check` only reports what is on this computer; `npm run setup -- --dry-run` shows
 what setup would do. Neither changes anything.
 
-By hand instead: install and sign in to `claude`; optionally `agy` (Google's tool, for Gemini-run
-chats) and `codex` signed in with a ChatGPT plan (reviews, quota fallback and council); then
+By hand instead: install and sign in to at least one of `claude`, `agy` (Google's tool, for Gemini-run
+chats) and `codex` (signed in with a ChatGPT plan: Codex-run chats, reviews, quota fallback and council); then
 
     npm ci && npm run build
     npm start                           # the same as: node server/main.ts
@@ -62,7 +65,46 @@ chats) and `codex` signed in with a ChatGPT plan (reviews, quota fallback and co
 lines, `#` comments, quotes where a value needs them. What the environment already has wins.
 `SB_NO_DOTENV=1` leaves the file unread (`npm test` sets it, so your settings never reach a test).
 
-**Codex is optional.** In a Gemini-run chat it reviews code and checks facts. When it is not installed, or
+### Starting with one provider
+
+Any one of the three tools runs Switchboard on its own. Setup finds which one you have and, when it is not
+Claude, sets `SB_DEFAULT_BOSS` so the first chat already goes to it. Whichever it is, the boss orchestrates on its
+own subagents and never reviews its own work in the chat that wrote it: plan checks, code reviews and fact checks
+go to a fresh, isolated, read-only pass with none of the chat's history (`scripts/fresh-review.mjs`).
+
+| Only | Who does the work | Who reviews it |
+|---|---|---|
+| Claude Code | Claude chats, their subagents and terminal sessions | a fresh Claude Opus pass: `node scripts/fresh-review.mjs --provider claude` |
+| Gemini (`agy`) | Gemini chats, which write code themselves or on Gemini subagents | a fresh Gemini Neon pass at `xhigh`: `node scripts/fresh-review.mjs --provider gemini` |
+| Codex | Codex chats, which write code themselves or on Codex subagents | a fresh Codex Astra pass at `xhigh`: `node scripts/fresh-review.mjs --provider codex` |
+
+What a second or third one adds:
+
+- **Claude**: isolated coding workers beside a Gemini chat, terminal sessions, and counsel for a Codex chat (through
+  `SB_CLAUDE_BRIDGE`).
+- **Codex**: reviews and fact checks by another model family, and Claude chats that carry on when a Claude limit is used up.
+- **Gemini**: a boss with worker chats and heartbeats, and one that answers a locked phone (Claude does too; Codex cannot).
+- **All three**: the full council. With fewer, the seats whose tool is missing are named as empty.
+
+The small judges (auto-pick, the progress reading, the filer) need no Claude either: where their own tool is not
+installed, one that is stands in, on a small model. `SB_JUDGE_PROVIDER` names one for good. A judge or a review on
+Claude needs a Claude.ai sign-in, one on Codex a ChatGPT sign-in: with an API key alone, neither starts.
+
+`scripts/fresh-review.mjs` takes what to review from `--file` or stdin:
+
+    node scripts/fresh-review.mjs --provider <claude|gemini|codex|auto> [--kind plan|code|fact|review] [--cwd <folder>]
+         [--model <model>] [--effort <effort>] [--file <prompt file>] [--timeout <seconds>] [--json]
+
+It prints the findings and ends with 0. Anything else is no review: the tool is not installed, it ran out of
+time, or it reached for something other than reading and was stopped. It runs on the tool's own subscription
+sign-in, never on an API key, with none of your tool servers and no settings of yours.
+
+All three can read inside `--cwd` and nowhere else, with every link followed to where it leads: Claude's Read, Grep and
+Glob pass a hook first, Codex has no shell and reads through a small read-only server that ships here
+(`scripts/lib/review-fs-mcp.mjs`), and Gemini's `read_file` passes a gate. A `.env` inside that folder can be read, so
+point `--cwd` at what should be looked at.
+
+**Codex in a Gemini-run chat is optional.** There it reviews code and checks facts. When it is not installed, or
 its `codex` tool server is not in the chat, the rule sheet sends that work to a fresh, isolated Claude Opus
 pass instead: a new session that is told to read only and has none of the coder's chat. Gemini still decides.
 It runs through `SB_CLAUDE_BRIDGE` when that is set, else as a new worker, and then only when workers run on
@@ -92,33 +134,38 @@ To keep it running in the background, `npm run setup` prints a ready service fil
 under the detached launcher need `KillMode=process` in a systemd unit, `AbandonProcessGroup` in a
 `launchd` one.
 
-The two bosses:
+The three bosses:
 
 | Setting | Default | What it does |
 |---|---|---|
-| `SB_CLAUDE_NAME`, `SB_GEMINI_NAME` | `Claude`, `Gemini` | What each boss is called: on the switch, on the badges (their initials), in the chatting groups, and by voice |
-| `SB_CLAUDE_HEARD`, `SB_GEMINI_HEARD` | built in for the default names | Other spellings speech to text gives those names, `clod cloud*`. One ending in `*` counts only with a pause after it |
+| `SB_DEFAULT_BOSS` | `claude` | Who runs new chats (`claude`, `gemini` or `codex`) until the switch on the page is first used |
+| `SB_CLAUDE_NAME`, `SB_GEMINI_NAME`, `SB_CODEX_NAME` | `Claude`, `Gemini`, `Codex` | What each boss is called: on the switch, on the badges (their initials), in the chatting groups, and by voice. All three must differ |
+| `SB_CLAUDE_HEARD`, `SB_GEMINI_HEARD`, `SB_CODEX_HEARD` | built in for the default names | Other spellings speech to text gives those names, `clod cloud*`. One ending in `*` counts only with a pause after it, and a `-` stands for a space too |
 | `SB_GEMINI_BIN`, `SB_GEMINI_MODEL` | `~/.local/bin/agy`, `gemini-4-neon-high` | The tool and model that run a Gemini chat |
 | `SB_GEMINI_RULES` | `~/.config/switchboard/gemini-rules.md` | The rule sheet a Gemini chat is given. Write it with `node scripts/gemini-rules.mjs`: it joins `gemini/boss.md`, `gemini/tools.md` and your `~/.claude/CLAUDE.md`. The health panel shows when it is out of date and rewrites it |
-| `SB_CLAUDE_BRIDGE` | empty | An MCP server script that lets the Gemini boss hand Claude a short piece of code. Workers need no bridge |
+| `SB_CODEX_BIN`, `SB_CODEX_MODEL` | `~/.local/bin/codex`, `gpt-6-astra` | The tool and model that run a Codex chat. `SB_CODEX_MODEL` is also what Codex runs on when it stands in for Claude (empty = Codex's own default there) |
+| `SB_CODEX_RULES` | `~/.config/switchboard/codex-rules.md` | The rule sheet a Codex chat is given. Write it with `node scripts/codex-rules.mjs`: the same as Gemini's, from `codex/boss.md` and `codex/tools.md` |
+| `SB_CLAUDE_BRIDGE` | empty | An MCP server script that lets the Gemini boss hand Claude a short piece of code, and the Codex boss ask Claude for counsel and reviews. Workers need no bridge |
 | `SB_WORKER_MODEL`, `SB_WORKER_EFFORT` | `opus`, `high` | What a worker chat runs on |
 | `SB_POLICY_RESOLVER` | empty | A script that decides that instead: `node <script> stage executor` prints `{"main":{"provider":"claude","alias":"opus","effort":"high"}}`. The bundled brain has one ready: `/absolute/path/to/switchboard/brain/fleet/lib/resolve-policy.mjs`. Asked when a new worker is created: when it is set and missing or failing, no new worker is created. Existing workers keep their saved model and effort |
 
-Models that read chats on their own. Each command prints `{"model":"sonnet","effort":"low"}` (other fields
-are ignored) and is run without a shell; empty = off:
+Models that read chats on their own. Each command prints `{"model":"sonnet","effort":"low"}` and is run without
+a shell; empty = off. A `"provider"` of `claude`, `gemini` or `codex` beside them says whose tool runs it (other
+fields are ignored); without one the model's name does:
 
 | Setting | What it turns on |
 |---|---|
-| `SB_ROUTER_CMD` | Auto-pick: a judge rates each message. A Claude chat gets a model and effort (never above Opus at xhigh, see `CEILING`), a Gemini chat a thinking level (`server/router.ts`) |
+| `SB_ROUTER_CMD` | Auto-pick: a judge rates each message. A Claude chat gets a model and effort (never above Opus at xhigh, see `CEILING`), a Gemini chat a thinking level, a Codex chat a reasoning effort (`server/router.ts`) |
 | `SB_PROGRESS_CMD` | Left unfinished: how a quiet chat ended |
 | `SB_FILING_CMD` | New chats filed in your groups. `SB_FILING_SKIP` names groups never offered, `A\|B` |
+| `SB_JUDGE_PROVIDER` | Runs all three on one provider's tool: `claude`, `gemini` or `codex`. One named here, or by the policy, is used or nothing is judged: it is never switched in silence. Unset, and the judge's own tool not installed, one that is stands in |
 
 The bundled brain answers all three from its one policy file; the exact lines are under Bundled Starter Brain.
 Each is split at its spaces, so no path in it may hold one, and quotes mean nothing. Write `node` with its full
 path when the service that runs Switchboard does not have it on its `PATH`. A fixed answer works too:
 `SB_ROUTER_CMD=echo {"model":"sonnet","effort":"low"}`.
 
-Google Workspace and Asana, for a chat Gemini runs. Each signs in from its own file:
+Google Workspace and Asana, for a chat Gemini or Codex runs. Each signs in from its own file:
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -150,11 +197,11 @@ Switchboard runs the chats; the rules and the model policy they follow are in `b
 It is lean and domain-neutral: standing rules, a dual-boss overlay, engineering and system guardrails, a Layer-0
 constitution, and the resolver that reads the model policy. It holds no client data and no domain playbooks;
 yours stay in a private place of your own. Nothing in it is used until you do the steps below: without them
-Switchboard still starts, Claude runs with its default behavior, and the Gemini sheet holds only `gemini/boss.md`
-and `gemini/tools.md`. `npm run setup` offers step 1 and the workers' line of step 3 (`SB_POLICY_RESOLVER`), and does
-step 2 when Gemini's tool is installed. See [docs/getting-started.md](docs/getting-started.md) for the full file map and how to wire your own private knowledge playbooks, and `brain/README.md` for installer and verifier details.
+Switchboard still starts, Claude runs with its default behavior, and the Gemini and Codex sheets hold only their
+`boss.md` and `tools.md`. `npm run setup` offers step 1 and the workers' line of step 3 (`SB_POLICY_RESOLVER`), and does
+step 2 for each of Gemini's and Codex's tools that is installed. See [docs/getting-started.md](docs/getting-started.md) for the full file map and how to wire your own private knowledge playbooks, and `brain/README.md` for installer and verifier details.
 
-**1. Standing rules.** Both bosses work from `~/.claude/CLAUDE.md`. This backs yours up and writes the new
+**1. Standing rules.** Every boss works from `~/.claude/CLAUDE.md`. This backs yours up and writes the new
 rules beside it, as `~/.claude/CLAUDE.switchboard-brain.md`; it also adds three engineering rules to
 `~/.claude/rules/`, only where you have none of that name:
 
@@ -169,7 +216,7 @@ sections you want, and take its last line, the constitution import, as it is:
 added. One you have edited since stays, and is named. Where a symlink stands in for `~/.claude` or a file in it that
 this works on, it stops before it changes anything.
 
-**2. The Gemini rule sheet.** Claude chats read `~/.claude/CLAUDE.md` natively. For Gemini chats this joins
+**2. The Gemini and Codex rule sheets.** Claude chats read `~/.claude/CLAUDE.md` natively. For Gemini chats this joins
 `gemini/boss.md`, `gemini/tools.md` and `~/.claude/CLAUDE.md` into `~/.config/switchboard/gemini-rules.md`, and puts
 the constitution in place of its `@/absolute/path/to/switchboard/brain/fleet/constitution.md` line. Run it again
 after every change to the rules (or System health -> Refresh):
@@ -177,6 +224,9 @@ after every change to the rules (or System health -> Refresh):
     cd /absolute/path/to/switchboard
     node scripts/gemini-rules.mjs
     node scripts/gemini-rules.mjs --check
+
+For Codex chats `node scripts/codex-rules.mjs` does the same from `codex/boss.md` and `codex/tools.md`, into
+`~/.config/switchboard/codex-rules.md`, with the same `--check`.
 
 **3. The model policy.** Fit the models in `brain/fleet/model-policy.json` to your accounts, set these in the
 environment Switchboard starts with or in `.env`, and restart it:
@@ -189,7 +239,7 @@ environment Switchboard starts with or in `.env`, and restart it:
 | Setting | What the policy is asked | When it is missing or fails |
 |---|---|---|
 | `SB_POLICY_RESOLVER` | `stage executor`: a new worker's model and effort | No new worker is created |
-| `SB_ROUTER_CMD` | `mechanical chat_router`: the judge behind auto-pick | A Claude chat keeps the model it is on (a spoken message still gets its floor); a Gemini chat gets a safe level |
+| `SB_ROUTER_CMD` | `mechanical chat_router`: the judge behind auto-pick | A Claude chat keeps the model it is on (a spoken message still gets its floor); a Gemini or Codex chat gets a safe level |
 | `SB_PROGRESS_CMD` | `mechanical chat_progress`: the reader of quiet chats | The chat is left unjudged and tried again later, a few times |
 | `SB_FILING_CMD` | `mechanical chat_filer`: the reader that files new chats | The chat stays where it is and is tried again later, a few times |
 
@@ -216,20 +266,24 @@ failing for all four: the resolver then prints its errors and no route. About th
   with the same environment a terminal tab gets. Idle ones stop after 30 minutes; the next
   message resumes them.
 - **Bosses**: the switch at the bottom of the list ("New chats go to") decides who runs every chat made from
-  then on. Claude-run chats are amber, Gemini-run ones blue, and a chat keeps its boss for good. A message
+  then on. Claude-run chats are amber, Gemini-run ones blue, Codex-run ones green, and a chat keeps its boss for good. A message
   that starts a chat and opens with a boss's name goes to that boss, typed or spoken. Gemini
   chats run through Google's `agy acp` (`server/provider.ts`) and get tools of their own: saved
   setups, up to six Claude workers that open in a drawer beside the chat, and heartbeats
-  (`server/crew.ts`, `scripts/boss-mcp.mjs`). Said aloud, a boss's name sends the words to a chat of
-  that boss, and one sentence can call both (`web/src/called.ts`). **Show: All | Gemini | Claude** above the list
+  (`server/crew.ts`, `scripts/boss-mcp.mjs`). Codex chats run through `codex app-server` on a ChatGPT sign-in, with
+  Claude as counsel where `SB_CLAUDE_BRIDGE` is set; permissions change between replies, there is no plan mode, and a locked
+  phone never gets one. A Claude chat that Codex only carries on while a Claude limit is used up is still
+  Claude's, and goes back. Said aloud, a boss's name sends the words to a chat of
+  that boss, and one sentence can call two or three (`web/src/called.ts`). **All | Gemini | Claude | Codex** above the list
   shows one boss's chats, with their workers, over any view or search; it never changes what a bulk action
   touches (`web/src/boss-filter.ts`).
 - **Auto-pick**: with `SB_ROUTER_CMD` set, a judge reads each message with a little of what came before and
   rates it. In a Claude chat that becomes a model and effort. A Gemini chat stays on Neon, so its prompt cache
-  holds, and gets a thinking level: `low`, `medium`, `high` or `xhigh`. A one-word approval ("yes", "go ahead")
-  never lowers what the chat was running at. When the judge cannot say, a Gemini chat gets at least `high` for a
+  holds, and gets a thinking level: `low`, `medium`, `high` or `xhigh`. A Codex chat stays on its model the same
+  way and gets a reasoning effort. A one-word approval ("yes", "go ahead")
+  never lowers what the chat was running at. When the judge cannot say, a Gemini or Codex chat gets at least `high` for a
   typed message and `medium` for a spoken one. A small spoken command ("turn the lights off", "set a timer") in
-  a Gemini chat is known by its words and skips the judge. Anything you pick by hand stays fixed
+  either is known by its words and skips the judge. Anything you pick by hand stays fixed
   (`server/router.ts`).
 - **Decision cards**: when a reply asks you something with lettered options, `- **A. Do it.** detail`, each
   option is a button under it, the recommended one marked. A tap sends that letter into the chat, once: a question
@@ -251,7 +305,7 @@ failing for all four: the resolver then prints its errors and no route. About th
   its work unfinished. A question a worker waits on is passed to its boss once. Long
   replies are cut, with the path of the whole transcript.
 - **Council**: three seats (Claude Fable, OpenAI Astra, Gemini Neon) answer one brief alone, with no
-  tools, under either boss; the boss rules (`scripts/council-mcp.mjs`). Astra and Neon also run in a box
+  tools, whoever the boss is; the boss rules (`scripts/council-mcp.mjs`). Astra and Neon also run in a box
   that keeps every file read-only but their own (`scripts/lib/council-box.mjs`).
 - **Delivery**: a worker's result and a heartbeat are written to the database before they are sent and
   retried until they are in the chat (`server/effects.ts`). Every message Switchboard itself writes is
@@ -289,8 +343,8 @@ failing for all four: the resolver then prints its errors and no route. About th
   mic opens again by itself in the same chat. Mute/Unmute (shown while keep talking is on) shuts
   the mic and keeps it shut, nothing sent, replies still read; Unmute or a tap on the mic listens
   again. In keep talking 30 s without speech mutes (10 s ends a single recording). No voice is
-  built in: `SB_CLAUDE_VOICE_ID` and `SB_GEMINI_VOICE_ID` give each boss one (either stands in for
-  the other), and `SB_VOICES` offers more, a JSON list of
+  built in: `SB_CLAUDE_VOICE_ID`, `SB_GEMINI_VOICE_ID` and `SB_CODEX_VOICE_ID` give each boss one (any stands in
+  for the others), and `SB_VOICES` offers more, a JSON list of
   `{"id","name","note","model","tag","settings"}` where `tag` is a spoken-style direction.
   Home-screen button: the installed app's shortcut "Talk" (manifest `shortcuts`) opens
   `/talk`: a new chat, keep talking on and the mic open without a tap (an installed app may play and record
@@ -330,10 +384,11 @@ failing for all four: the resolver then prints its errors and no route. About th
   settings, directions, opening an app, and its notifications. The messages are written down in
   `test/fixtures/link-protocol.json`.
 - **Locked phone**: being locked belongs to the phone, not to a chat. While a sign-in's phone is locked, its page
-  can read every chat and talk to any, and changes nothing else. What it says runs in a process with
+  can read every chat and talk to any Claude or Gemini runs, and changes nothing else. What it says runs in a process with
   only the tools in `SB_LOCKED_MCP`: no commands, files or search. The next message from an unlocked page starts
-  the same chat again with everything. A chat that is at work is never swapped under its work, and a chat that
-  moved to Codex cannot answer a locked phone.
+  the same chat again with everything. A chat that is at work is never swapped under its work, and Codex never
+  answers a locked phone, having no way to run without commands: not in a chat it runs, not in one it only stands in
+  on, and a new chat for it is refused before anything of it is made.
 - **Spoken passcode** (off until you set one): under Phone and other devices, or
   `node scripts/voice-passcode.mjs set [--ttl <minutes>]`, which reads it from stdin. Then "unlock" and the
   passcode, said to a locked phone's page, opens it for that many minutes (10 by default, 60 at most); "lock", Lock
@@ -370,10 +425,10 @@ failing for all four: the resolver then prints its errors and no route. About th
   shell, at most every 5 minutes, and nothing it prints is logged (`server/usage.ts`).
 - **System health**: the line above Usage says how the hub itself is doing: what is wrong, or
   how much is working and waiting. Its panel lists every problem (a delivery that keeps
-  failing, a chat whose process stopped, a move that failed, a chat on Codex, a part of the
-  hub that failed three times in a row, a Gemini rule sheet that is missing or older than
-  `~/.claude/CLAUDE.md` and `gemini/`), what still has to be delivered with a Retry now, and each part's
-  state. Refresh rewrites the rule sheet; Inspect shows it whole, and line by line what a Refresh would
+  failing, a chat whose process stopped, a move that failed, a Claude chat that runs on Codex
+  while a Claude limit is used up, a part of the hub that failed three times in a row, a Gemini or Codex rule sheet that
+  is missing or older than `~/.claude/CLAUDE.md` and `gemini/` or `codex/`), what still has to be delivered with a Retry now, and each part's
+  state. Refresh rewrites that sheet; Inspect shows it whole, and line by line what a Refresh would
   change. Pushed live, and never sent to a locked phone (`server/health.ts`, `server/gemini-rules.ts`).
 - **Fleet**: with `SB_FLEET_CMD` set to a command of your own, the list gets a Fleet entry
   (how many jobs are failing, how much waits on you) and a screen behind it: what your other
@@ -430,6 +485,7 @@ model: see `SB_*` variables in `server/config.ts`.
 
 ## Subscription fallback
 
+This is about chats Claude runs. A chat Codex runs as its boss never falls back to anything, and is not in this section.
 Sessions launched here automatically continue through the official `codex app-server`
 when Claude returns a subscription `usage_limit_reached` error. Codex must already be
 signed in with ChatGPT (`codex login`); the fallback rejects API-key authentication.
@@ -478,4 +534,5 @@ Google OAuth, Asana PAT, ElevenLabs) are set up locally by the operator.
 
 ## License
 
-MIT License. See `LICENSE`.
+MIT License. See `LICENSE`. The web build carries the licenses of the libraries and fonts in it: `web/dist/THIRD-PARTY-LICENSES.txt`,
+served at `/THIRD-PARTY-LICENSES.txt`.

@@ -1,7 +1,7 @@
 // What a Gemini-run chat gets beyond a plain chat: saved setups, worker chats with their finish
 // notices, heartbeats, and the model list read from Google's tool. State is small JSON in the meta
-// table; http.ts owns the routes and every send. Claude-run chats use none of this except setups,
-// and those only when the owner picks one.
+// table; http.ts owns the routes and every send. Chats Claude or Codex runs use none of this except
+// setups, and those only when the owner picks one.
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { config } from './config.ts';
@@ -11,21 +11,23 @@ import type { HealthEntry } from './health.ts';
 import type { Conversation } from './transcript.ts';
 import { UserError, working, type BgTask } from './engine.ts';
 import { MODES, EFFORTS, MODELS, LOCKED, pick } from './launch.ts';
-import { GEMINI_EFFORTS, readProviderState } from './provider-state.ts';
+import { CODEX_EFFORTS, GEMINI_EFFORTS, codexModel, codexModelEfforts, isBoss, readProviderState, sessionBoss, type Boss } from './provider-state.ts';
 
 const read = <T>(k: string, empty: T): T => { try { return JSON.parse(meta.get(k) ?? '') as T; } catch { return empty; } };
 const str = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
 // ---- Saved setups: the launch choices the owner uses together, under a name, with a note on when to use them ----
-export type Setup = { id: string; name: string; boss: 'claude' | 'gemini'; model: string | null; effort: string | null; mode: string | null; prompt: string; notes: string };
-/** One setup as the owner typed it, checked. A Gemini model is a family id from Google's list, checked again when it is used. */
+export type Setup = { id: string; name: string; boss: Boss; model: string | null; effort: string | null; mode: string | null; prompt: string; notes: string };
+/** One setup as the owner typed it, checked. A Gemini model is a family id from Google's list, checked again when it is used; a Codex one is passed on to Codex. */
 export function cleanSetup(raw: any): Setup {
-  const boss = raw?.boss === 'gemini' ? 'gemini' : 'claude';
+  const boss: Boss = isBoss(raw?.boss) ? raw.boss : 'claude';
   const name = str(raw?.name, 60);
   if (!name) throw new UserError('A setup needs a name.');
-  const model = boss === 'gemini' ? (/^[\w.-]{1,80}$/.test(raw?.model ?? '') ? String(raw.model) : null) : raw?.model === 'auto' ? 'auto' : pick(MODELS, raw?.model, 'model');
-  const effort = pick(boss === 'gemini' ? GEMINI_EFFORTS : EFFORTS, raw?.effort, 'effort');
+  const model = boss === 'gemini' ? (/^[\w.-]{1,80}$/.test(raw?.model ?? '') ? String(raw.model) : null) : raw?.model === 'auto' ? 'auto' : boss === 'codex' ? pickCodexModel(raw?.model) : pick(MODELS, raw?.model, 'model');
+  const effort = pick(boss === 'gemini' ? GEMINI_EFFORTS : boss === 'codex' ? CODEX_EFFORTS : EFFORTS, raw?.effort, 'effort');
+  if (boss === 'codex' && model && effort && !codexModelEfforts(model).includes(effort)) throw new UserError(`${model} has no ${effort} effort.`);
   const mode = pick(MODES, raw?.mode, 'permission mode');
+  if (boss === 'codex' && mode === 'auto') throw new UserError(NO_CODEX_AUTO);
   if (mode === LOCKED) throw new UserError('The locked phone mode cannot be saved in a setup.');
   return { id: /^[0-9a-f-]{36}$/.test(raw?.id ?? '') ? raw.id : crypto.randomUUID(), name, boss, model, effort, mode, prompt: str(raw?.prompt, 4000), notes: str(raw?.notes, 600) };
 }
@@ -45,6 +47,17 @@ export const setups = {
 };
 /** How a setup's extra instruction reaches the model: after the owner's standing rules, never above them. */
 export const setupNote = (prompt: string) => `Extra instruction for this chat. The owner saved it with the setup this chat was started from. The owner's standing rules win wherever the two differ.\n\n${prompt}`;
+
+// ---- Codex ----
+/** Claude Code judges for itself what is safe in its `auto` mode; Codex has nothing like it. */
+export const NO_CODEX_AUTO = 'Auto permissions exist only in a Claude chat. Pick no limits, accept edits or manual for Codex.';
+/** A Codex model from a client: null for none ('' or 'default'), an error for a name that cannot be one. */
+export function pickCodexModel(v: unknown): string | null {
+  if (v === undefined || v === null || v === '' || v === 'default') return null;
+  const model = codexModel(v);
+  if (!model) throw new UserError(`Unknown model: ${String(v).slice(0, 40)}`);
+  return model;
+}
 
 // ---- Gemini's models, as Google's tool lists them ----
 export type GeminiFamily = { id: string; name: string; efforts: string[] };
@@ -1082,7 +1095,7 @@ export const tokenOk = (sid: string, token: unknown) => typeof token === 'string
 
 // ---- The council: three seats, one brief, the chat's boss rules (scripts/council-mcp.mjs) ----
 /**
- * The council's tool server as a chat is given it, the same under either boss. Only a chat the owner started gets one:
+ * The council's tool server as a chat is given it, the same whoever the boss is. Only a chat the owner started gets one:
  * never a worker, a locked phone chat or a chat another program opened.
  */
 export function councilServer(sid: string, mode: string | null | undefined) {
@@ -1094,14 +1107,15 @@ export function councilServer(sid: string, mode: string | null | undefined) {
 
 // ---- Google Workspace and Asana (scripts/google-mcp.mjs, scripts/asana-mcp.mjs) ----
 /**
- * Only a chat Gemini runs that the owner started on this hub ('ui', the only maker this hub records; a chat with no prefs
+ * Only a chat Gemini or Codex runs as its boss that the owner started on this hub ('ui', the only maker this hub records; a chat with no prefs
  * row or another maker is unknown provenance), never a locked phone chat and never a worker (a Claude worker writes code only).
  */
-export const workspaceEligible = (provider: string, mode: string | null | undefined, p: { created_by: string | null; worker_of: string | null } | undefined) =>
-  provider === 'gemini' && mode !== LOCKED && p != null && p.created_by === 'ui' && !p.worker_of;
+export const workspaceEligible = (provider: string, mode: string | null | undefined, p: { created_by: string | null; worker_of: string | null } | undefined, boss?: Boss) =>
+  (provider === 'gemini' || boss === 'codex') && mode !== LOCKED && p != null && p.created_by === 'ui' && !p.worker_of;
 /** The servers to start beside a chat, decided again at every launch (a resumed chat too). No credential goes in env or args, only where its file is. */
 export function workspaceServers(sid: string, mode: string | null | undefined): { name: string; command: string; args: string[]; env: Record<string, string> }[] {
-  if (!workspaceEligible(readProviderState(config.dataDir, sid).provider, mode, prefs.get(sid))) return [];
+  const st = readProviderState(config.dataDir, sid);
+  if (!workspaceEligible(st.provider, mode, prefs.get(sid), sessionBoss(st))) return [];
   const set = (o: Record<string, string>) => Object.fromEntries(Object.entries(o).filter(([, v]) => v));
   const google = set({ ...config.googleFiles, SB_GCAL_OWNER: config.gcalOwner, SB_GCAL_CALENDARS: config.gcalCalendars, SB_GCAL_PROTECTED: config.gcalProtected, SB_TZ: config.timezone });
   return ([['google', config.googleMcp, google], ['asana', config.asanaMcp, set(config.asanaFiles)]] as const)

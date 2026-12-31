@@ -4,7 +4,7 @@
 // voice always wins over a reply being read.
 import { useSyncExternalStore } from 'react';
 import { get, heard, phoneSaid, routeFromHash, select, sendMessage, setDraft, toPhone, inPhoneApp, toast, voiceLock, voiceUnlock, cancelPasscodePrompt } from './store';
-import { called, elsewhere, nameOf, parts, type Boss } from './called';
+import { BOSSES, called, chatBoss, elsewhere, nameOf, parts, type Boss } from './called';
 import { arming } from './arming';
 import { said, barePasscode, extractUnlockPhrase, hidesUnlock, isExitPhrase, isLockPhrase, isUnlockAttempt, MUTE_SAID, DROP_SAID } from './spoken';
 
@@ -588,11 +588,11 @@ async function finish(r: Rec) {
   // The chat of that boss they last spoke to here, while it is still that boss's and still there.
   const known = (b: Boss) => {
     const last = lastBy[b], was = last ? st.sessions[last] : null;
-    if (!was || was.archived || (was.provider === 'gemini') !== (b === 'gemini')) return null;
+    if (!was || was.archived || chatBoss(was) !== b) return null;
     return last!;
   };
-  // Both called in one breath ("Claude, fix the build, and Gemini, you check the calendar"): each gets its own part in its own chat,
-  // at once. The one who runs the chat spoken to answers here; the other works without the screen moving.
+  // Two or all three called in one breath ("Claude, fix the build, and Gemini, you check the calendar"): each gets its own part in its own chat,
+  // at once. The one who runs the chat spoken to answers here; the others work without the screen moving.
   const both = parts(text);
   if (both.length > 1) {
     setV({ phase: 'idle', waiting: true });
@@ -615,10 +615,10 @@ async function finish(r: Rec) {
     }));
     if (exitGen === myExit) chime(sent.every((o) => o === 'ok') ? true : sent.every((o) => o === 'failed') ? false : 'maybe');
     if (sent.includes('failed')) setV({ waiting: live().size > 0 });
-    else toast(`Sent to ${nameOf('claude')} and to ${nameOf('gemini')}.`);
+    else toast(`Sent to ${both.map((p) => nameOf(p.boss!)).join(' and to ')}.`);
     return;
   }
-  // Called by name ("Gemini, ..." or "Claude, ...") in a chat the other one runs: it goes to that one's chat instead.
+  // Called by name ("Gemini, ...", "Claude, ..." or "Codex, ...") in a chat another one runs: it goes to that one's chat instead.
   const want = called(text);
   const dest = elsewhere(want, here, want && known(want)) ?? r.sid;
   if (dest !== r.sid) select(dest);
@@ -640,7 +640,7 @@ async function finish(r: Rec) {
   }
 }
 
-const bossOf = (sid: string): Boss => (get().sessions[sid]?.provider === 'gemini' ? 'gemini' : 'claude');
+const bossOf = (sid: string): Boss => chatBoss(get().sessions[sid]);
 const CHIME_MS = 400; // the "unlocked" sound is over before the mic opens again
 const chimed = () => new Promise((f) => setTimeout(f, CHIME_MS));
 /** Keep talking: open again after the passcode, for what they say next. */
@@ -763,8 +763,8 @@ heard.add((m) => {
   }
 });
 
-// Replies wait their turn: a message that called both bosses brings two answers, and the second must not cut
-// off the first. Stop and the mic empty the line: what was not read stays on screen.
+// Replies wait their turn: a message that called more than one boss brings as many answers, and one must not cut
+// off another. Stop and the mic empty the line: what was not read stays on screen.
 const line: { text: string; sid: string | null; who?: Boss }[] = [];
 function say(text: string, sid: string | null, who?: Boss) {
   if (isFetching() || vs.phase === 'speaking' || vs.phase === 'blocked') line.push({ text, sid, who });
@@ -779,8 +779,8 @@ function next(): boolean {
 /** A reply that arrived behind one Stop has since thrown away: read it now that nothing else is on its way. */
 const drain = () => { if (!rec && !isArming() && !isFetching() && vs.phase !== 'speaking' && vs.phase !== 'blocked') next(); };
 
-/** Whose voice the page's own words are read in (a sample, "I stopped listening"): the one picked, which may be Gemini's. */
-const pickedWho = (): Boss => (vs.voices.find((v) => v.id === vs.voice)?.name === nameOf('gemini') ? 'gemini' : 'claude');
+/** Whose voice the page's own words are read in (a sample, "I stopped listening"): the one picked, which may be Gemini's or Codex's. */
+const pickedWho = (): Boss => { const name = vs.voices.find((v) => v.id === vs.voice)?.name; return BOSSES.find((b) => name === nameOf(b)) ?? 'claude'; };
 
 /** `who`: whose reply it is, for the status line; the voice itself is the server's choice, by `sid`. */
 async function speak(text: string, sid: string | null = null, who: Boss = pickedWho()) {

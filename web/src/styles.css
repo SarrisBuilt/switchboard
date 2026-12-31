@@ -5,7 +5,7 @@
 
 /* Obsidian and frosted glass, on every device: a near-black page, soft light behind it (.ambient), translucent panels over it.
    One accent, set by data-boss: App.tsx puts it on the page from the open chat (neutral when none is open), and a list row or a
-   boss's own control carries its own. Blue is Gemini, amber is Claude, silver is nobody.
+   boss's own control carries its own. Blue is Gemini, amber is Claude, green is Codex, silver is nobody.
    The greys used for text (mute, faint) are 4.5:1 or better on every surface below, light behind it included. */
 :root {
   --base: #05060a;
@@ -33,6 +33,7 @@
 :root, [data-boss="neutral"] { --accent: #cdd5ea; --accent-ink: #dde2f0; }
 [data-boss="gemini"] { --accent: #7cb3ff; --accent-ink: #a9ccff; }
 [data-boss="claude"] { --accent: #ff9c59; --accent-ink: #ffbd90; }
+[data-boss="codex"] { --accent: #6ee7b7; --accent-ink: #a7f3d0; }
 /* Worked out again wherever the accent changes: a value mixed on :root would keep the page's colour. */
 :root, [data-boss] {
   --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
@@ -82,10 +83,10 @@ body {
 }
 @media (max-width: 767px) { body { font-size: 15px; } }
 
-/* The light behind the glass: three moods, one per data-boss, that fade into each other. */
+/* The light behind the glass: four moods, one per data-boss, that fade into each other. */
 .ambient { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
 .ambient i { position: absolute; inset: 0; opacity: 0; transition: opacity .9s cubic-bezier(.2, .7, .2, 1); }
-[data-boss="neutral"] .ambient .m-neutral, [data-boss="gemini"] .ambient .m-gemini, [data-boss="claude"] .ambient .m-claude { opacity: 1; }
+[data-boss="neutral"] .ambient .m-neutral, [data-boss="gemini"] .ambient .m-gemini, [data-boss="claude"] .ambient .m-claude, [data-boss="codex"] .ambient .m-codex { opacity: 1; }
 .ambient .m-neutral { background:
   radial-gradient(420px 380px at 7% 20%, rgb(132 144 206 / .3), transparent 70%),
   radial-gradient(360px 320px at 15% 88%, rgb(170 182 214 / .16), transparent 70%),
@@ -101,6 +102,11 @@ body {
   radial-gradient(360px 320px at 15% 88%, rgb(108 82 100 / .2), transparent 70%),
   radial-gradient(720px 460px at 86% 4%, rgb(186 94 38 / .22), transparent 70%),
   radial-gradient(600px 300px at 58% 102%, rgb(206 112 52 / .25), transparent 70%); }
+.ambient .m-codex { background:
+  radial-gradient(420px 380px at 7% 20%, rgb(30 122 92 / .3), transparent 70%),
+  radial-gradient(360px 320px at 15% 88%, rgb(52 104 100 / .2), transparent 70%),
+  radial-gradient(720px 460px at 86% 4%, rgb(16 140 100 / .22), transparent 70%),
+  radial-gradient(600px 300px at 58% 102%, rgb(24 156 112 / .24), transparent 70%); }
 
 /* In the components layer, so a utility on the same element (a radius, a border colour) still has its say. */
 @layer components {

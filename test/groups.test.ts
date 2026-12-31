@@ -9,7 +9,7 @@ import path from 'node:path';
 // Set before the server modules load: they read the environment once.
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-groups-'));
 process.env.SB_DATA = dir;
-const { groups, meta, mutate, undo, voiceGroup, voiceGroupId, voiceGroupIds, voiceGroupIdsFor, VOICE_GROUP, VOICE_GROUP_GEMINI } = await import('../server/db.ts');
+const { groups, meta, mutate, undo, voiceGroup, voiceGroupId, voiceGroupIds, voiceGroupIdsFor, VOICE_GROUP, VOICE_GROUP_GEMINI, VOICE_GROUP_CODEX, voiceSpec } = await import('../server/db.ts');
 after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 const byName = () => Object.fromEntries(groups.all().map((g) => [g.name, g.n]));
@@ -117,4 +117,33 @@ test("Gemini's group renamed Chatting with Claude, deleted, remade and restored 
   assert.equal(claudeAgain.made, true);
   assert.notEqual(claudeAgain.id, old);
   assert.deepEqual([...voiceGroupIdsFor('claude')].filter((id) => voiceGroupIdsFor('gemini').has(id)), []);
+});
+
+test("Codex's chatting group is made once, comes back after a delete, and no group is ever two bosses'", () => {
+  const ids = () => ['claude', 'gemini', 'codex'].map((b) => [...voiceGroupIdsFor(b as any)]);
+  const before = ids();
+  assert.equal(voiceGroupId('codex'), null, 'not there until it is asked for');
+  const a = voiceGroup('codex');
+  assert.deepEqual([a.made, groups.get(a.id)?.name, voiceSpec('codex')], [true, VOICE_GROUP_CODEX, { key: 'voiceGroupCodex', name: 'Chatting with Codex', historyKey: 'voiceGroupCodexHistory' }]);
+  assert.deepEqual([voiceGroup('codex'), ids().slice(0, 2)], [{ id: a.id, made: false }, before.slice(0, 2)], 'the other two are untouched');
+  assert.ok(voiceGroupIds().has(a.id));
+  groups.update(a.id, { deleted: 1 });
+  const b = voiceGroup('codex');
+  assert.deepEqual([b.made, b.id === a.id], [true, false]);
+  groups.update(a.id, { deleted: 0 });
+  assert.deepEqual([...voiceGroupIdsFor('codex')].sort(), [a.id, b.id].sort(), 'one brought back is still its own');
+
+  // One id claimed by more than one: Claude's before Gemini's before Codex's, and whoever yields gets a new one.
+  const gemini = voiceGroup('gemini').id, claude = voiceGroup('claude').id;
+  meta.set('voiceGroupCodex', gemini);
+  assert.equal(voiceGroupId('gemini'), gemini);
+  assert.notEqual(voiceGroup('codex').id, gemini);
+  meta.set('voiceGroupCodex', claude); meta.set('voiceGroupGemini', claude);
+  assert.equal(new Set([voiceGroup('codex').id, voiceGroup('gemini').id, voiceGroup('claude').id]).size, 3);
+  assert.equal(voiceGroupId('claude'), claude);
+  // A group that only carries another boss's name stays whoever's it is.
+  const own = voiceGroup('codex').id; groups.update(own, { name: VOICE_GROUP });
+  assert.ok(!voiceGroupIdsFor('claude').has(own) && voiceGroupIdsFor('codex').has(own));
+  const all = ids().flat();
+  assert.equal(new Set(all).size, all.length);
 });

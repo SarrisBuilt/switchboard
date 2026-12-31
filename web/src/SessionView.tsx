@@ -3,7 +3,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from '
 import {
   useStore, get, select, isSession, setQuery, setSidebarTab, setBossFilter, rename, moveToGroup, setPinned, setArchived, createGroup, takeOver, openInTerminal,
   stopProcess, interrupt, sendMessage, sendMessageTo, openSession, openDrawer, closeDrawer, setDraft, attachFile, setNewDraft, loadContexts, unlink, toast, setModel, setMode, setEffort, setAutoRoute, stopTask, openWindow, setAutoCompact, branch, retryClaude, setDone, post,
-  MODELS, EFFORTS, geminiOf, applySetup, clearHeartbeat, retryHealthEffect, cancelWorkerRetry, MODES, modeLabel, type Session, type Draft, type BgTask, type CompactRule, type WorkerPolicyInfo,
+  MODELS, EFFORTS, geminiOf, codexEfforts, applySetup, clearHeartbeat, retryHealthEffect, cancelWorkerRetry, MODES, modeLabel, type Session, type Draft, type BgTask, type CompactRule, type WorkerPolicyInfo,
 } from './store';
 import { Conversation } from './Conversation';
 import { drawerSend, tucked, crewActive, crewFlags, olderPolicy, type CrewFlag } from './drawer';
@@ -11,7 +11,7 @@ import { ProblemCard } from './Health';
 import { GuideCard } from './Guide';
 import { Icon, Emblem, GroupTag, BossTag, CrewTag, bossOf, isVoiceGroup, StateWord, StatusDot, statusLabel, isTouch, fileSize, useNow, Modal, PromptModal, useShutOnLock } from './ui';
 import { shouldShutOnLock } from './lock-guard';
-import { called, fullNameOf, nameOf, type Boss } from './called';
+import { called, chatBoss, fullNameOf, nameOf, type Boss } from './called';
 import { dueIn } from './health-view';
 import { rowWord, needsYouSummary, overviewInPlay, leftOf, leftWord } from './status';
 import { Menu } from './Menu';
@@ -38,15 +38,15 @@ export function SessionView({ renameSignal }: { renameSignal: number }) {
       <Header s={s} id={current} renameSignal={renameSignal} />
       {s && <WorkerStateBanner s={s} id={current} />}
       {s?.error && <div className="strip border-danger/30 bg-danger-soft px-4 py-1.5 text-xs">{s.error}</div>}
-      {s?.provider === 'codex' && <div className="strip flex flex-wrap items-center justify-between gap-2 bg-panel px-4 py-2 text-xs">
+      {s?.provider === 'codex' && bossOf(s) === 'claude' && <div className="strip flex flex-wrap items-center justify-between gap-2 bg-panel px-4 py-2 text-xs">
         <span><strong>Continuing with Codex.</strong> {s.retryAt && s.retryAt > Date.now()
           ? `Claude will be tried again after ${new Date(s.retryAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`
           : 'Your next message will try Claude again.'}</span>
         {!locked && <button disabled={s.status === 'busy' || s.status === 'waiting' || s.status === 'starting'} onClick={() => retryClaude(s.id)}
           className="rounded border border-line px-2 py-1 hover:bg-sunk disabled:opacity-40">Try Claude next message</button>}
       </div>}
-      {s && !s.workerOf && (s.provider === 'gemini') !== (boss === 'gemini') && <div className="strip bg-panel px-4 py-1.5 text-xs text-mute">
-        {`This chat started with ${fullNameOf(s.provider === 'gemini' ? 'gemini' : 'claude')} and stays with ${nameOf(s.provider === 'gemini' ? 'gemini' : 'claude')}.`}
+      {s && !s.workerOf && bossOf(s) !== boss && <div className="strip bg-panel px-4 py-1.5 text-xs text-mute">
+        {`This chat started with ${fullNameOf(bossOf(s))} and stays with ${nameOf(bossOf(s))}.`}
       </div>}
       <Conversation id={current} conv={conv} />
       <VoiceLine id={current} />
@@ -366,6 +366,7 @@ function Header({ s, id, renameSignal }: { s: Session | null; id: string; rename
   const parent = useStore((st) => (s?.branchOf && st.sessions[s.branchOf]) || null); // what a branch was cut from
   const boss = useStore((st) => (s?.workerOf && st.sessions[s.workerOf]) || null); // the chat this worker was started from
   const fams = useStore((st) => st.gemini);
+  const codexModels = useStore((st) => st.codexModels);
   const [editing, setEditing] = useState(false);
   const [groupFor, setGroupFor] = useState<string | null>(null); // the session a new group is being named for
   const locked = useStore((st) => st.phoneLocked); // then nothing here changes the chat: it is there to be read and talked to
@@ -375,6 +376,7 @@ function Header({ s, id, renameSignal }: { s: Session | null; id: string; rename
   if (!s) return <div className="bar glass safe-t"><div className="h-14" /></div>;
   const group = groups.find((g) => g.id === s.groupId);
   const gem = s.provider === 'gemini' ? geminiOf(s, fams) : null; // a Gemini chat: its own model families and levels
+  const codex = bossOf(s) === 'codex'; // one Codex runs, not one it stands in on: its own models and efforts
 
   // "running" is left out where the header is phone-narrow, so a mode chip still fits beside it.
   const where = s.where === 'here' ? <><span className="hidden @md:inline">running </span>here</>
@@ -386,7 +388,7 @@ function Header({ s, id, renameSignal }: { s: Session | null; id: string; rename
   /** The part of the menu that changes nothing, so a locked phone has it too. */
   const look = [
     { label: 'Open in new window', onClick: () => openWindow(s.id) },
-    { label: 'Copy resume command', onClick: () => copy(s.provider === 'codex' && s.codexThreadId ? `codex resume ${s.codexThreadId}` : `claude --resume ${s.id}`, 'resume command') },
+    { label: 'Copy resume command', disabled: codex && !s.codexThreadId, onClick: () => copy(s.provider === 'codex' && s.codexThreadId ? `codex resume ${s.codexThreadId}` : `claude --resume ${s.id}`, 'resume command') },
     { label: 'Copy session id', onClick: () => copy(s.id, 'session id') },
   ];
 
@@ -413,7 +415,7 @@ function Header({ s, id, renameSignal }: { s: Session | null; id: string; rename
             />
           ) : (
             <button onClick={() => setEditing(true)} disabled={locked} className="group flex max-w-full items-center gap-1.5 text-left font-bold" title={locked ? undefined : 'Rename (F2)'}>
-              <span className="shrink-0 rounded-full bg-accent-soft px-2 text-[11px] leading-5 text-accent-ink">{nameOf(s.provider === 'gemini' ? 'gemini' : 'claude')}</span>
+              <span className="shrink-0 rounded-full bg-accent-soft px-2 text-[11px] leading-5 text-accent-ink">{nameOf(bossOf(s))}</span>
               {group && !isVoiceGroup(group) && <GroupTag g={group} />}
               <span className="truncate">{s.title}</span>
               {!locked && <Icon name="pencil" size={12} className="shrink-0 text-faint opacity-0 group-hover:opacity-100" />}
@@ -508,7 +510,21 @@ function Header({ s, id, renameSignal }: { s: Session | null; id: string; rename
                 ? { label: 'Leave plan mode', onClick: () => setMode(s.id, s.baseMode) }
                 : { label: 'Plan mode (plan first, you approve)', onClick: () => setMode(s.id, 'plan') }] : []),
             ] : []),
-            ...(s.provider !== 'codex' && s.provider !== 'gemini' && (s.where === 'here' || s.where === 'closed') ? [
+            ...(codex && (s.where === 'here' || s.where === 'closed') ? [
+              { label: `Model: ${s.model || 'default'}`, sub: [
+                { label: tick(false, 'Default'), onClick: () => setModel(s.id, '') },
+                ...codexModels.map((m) => ({ label: tick(s.model === m.id, m.id), onClick: () => setModel(s.id, m.id) })),
+              ] },
+              { label: `Effort: ${s.effort || 'default'}`, sub: [
+                { label: tick(!s.effort, 'Default'), onClick: () => setEffort(s.id, '') },
+                ...codexEfforts(s.model, codexModels).map((e) => ({ label: tick(s.effort === e, e), onClick: () => setEffort(s.id, e) })),
+              ] },
+              ...(s.autoRoute !== null ? [{ label: tick(!!s.autoRoute, 'Auto-pick effort'), onClick: () => setAutoRoute(s.id, !s.autoRoute) }] : []),
+              // Codex has neither Claude's "auto" mode nor a plan mode, and takes a new sandbox only between replies.
+              { label: `Permissions: ${modeLabel(s.baseMode)}`, sub: MODES.filter(([k]) => k !== 'auto').map(([k, label]) => ({ label: tick(s.baseMode === k, label), disabled: s.status !== 'idle' && s.status !== 'closed', onClick: () => setMode(s.id, k) })) },
+              'sep' as const,
+            ] : []),
+            ...(bossOf(s) === 'claude' && s.provider !== 'codex' && (s.where === 'here' || s.where === 'closed') ? [
               { label: `Model: ${s.model.replace(/^claude-/, '') || 'default'}`, sub: [
                 { label: tick(false, 'Default (from settings)'), onClick: () => setModel(s.id, '') },
                 ...MODELS.map((m) => ({ label: tick(s.model === m, m), onClick: () => setModel(s.id, m) })),
@@ -633,7 +649,7 @@ const NO_COMMANDS: string[] = [];
  * draft it holds, where that is not the chat's own (New on a locked phone).
  */
 function Editor({ id, box = id, draft, busy, placeholder, named, children }: { id: string; box?: string; draft: Draft; busy?: boolean; placeholder?: string; named?: Boss | null; children?: ReactNode }) {
-  const who = useStore((st) => nameOf(st.sessions[id]?.provider === 'gemini' ? 'gemini' : 'claude'));
+  const who = useStore((st) => nameOf(chatBoss(st.sessions[id])));
   const ta = useRef<HTMLTextAreaElement>(null);
   const file = useRef<HTMLInputElement>(null);
   const [sending, setSending] = useState(false);
@@ -865,7 +881,7 @@ function MicButton({ id }: { id: string }) {
 function VoiceLine({ id }: { id: string }) {
   const phase = useVoice((v) => v.phase), arming = useVoice((v) => v.arming), waits = useVoice((v) => v.waits);
   const fetching = useVoice((v) => v.fetchingWho), speaking = useVoice((v) => v.speakingWho);
-  const here = useStore((st): Boss => (id === 'new' ? st.boss : st.sessions[id]?.provider === 'gemini' ? 'gemini' : 'claude'));
+  const here = useStore((st): Boss => (id === 'new' ? st.boss : chatBoss(st.sessions[id])));
   const owing = [...new Set(waits.map((w) => w.boss))];
   // Between two replies the phase stays "speaking" while the next one is fetched (voice.ts next()): nobody is talking then.
   const text = phase === 'recording' || arming ? `${nameOf(here)} is listening`
@@ -947,6 +963,9 @@ function NewSession() {
   // sent, and the words in the box. Each boss's own model and level stay as they are kept, so taking the name out brings them back.
   const named = called(draft.text), runs = named ?? boss;
   const gemini = runs === 'gemini'; // Gemini runs the new chat: Claude's model and effort do not apply
+  const codex = runs === 'codex'; // the same with Codex
+  const codexModels = useStore((s) => s.codexModels);
+  const cauto = nd.cmodel === 'auto', cefforts = codexEfforts(nd.cmodel, codexModels);
   const fams = useStore((s) => s.gemini);
   const fam = fams.find((f) => f.id === nd.gmodel) ?? fams[0];
   const gauto = nd.gmodel === 'auto'; // also with no judge set up: small spoken commands and the defaults need none (router.ts decideGemini)
@@ -966,7 +985,8 @@ function NewSession() {
       <div className="hero flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-hidden px-5 text-center">
         <Emblem size={68} className="mb-2" />
         <h2 className="text-2xl font-bold tracking-tight md:text-3xl">Hello</h2>
-        <p className="max-w-[46ch] text-sm text-balance text-mute">Start typing or talking. Start with "{nameOf('claude')}," or "{nameOf('gemini')}," to route by name.</p>
+        <p className="max-w-[46ch] text-sm text-balance text-mute">Start typing or talking. Start with "{nameOf('claude')}," "{nameOf('gemini')}," or "{nameOf('codex')}," to route by name.</p>
+        {locked && codex && <p className="max-w-[46ch] text-xs text-balance text-warn-ink">{nameOf('codex')} cannot be held to a locked phone's limits. Unlock your phone, or start with "{nameOf('claude')}," or "{nameOf('gemini')},".</p>}
         <span data-boss={boss} className="flex items-center gap-1.5 rounded-full border border-line bg-white/[.03] px-2.5 py-0.5 text-[11px] text-mute">
           <span aria-hidden="true" className="size-1.5 rounded-full bg-accent opacity-80" />Default: {nameOf(boss)}
         </span>
@@ -1012,8 +1032,8 @@ function NewSession() {
             </span>
           </Field>
           <Field label="Permissions">
-            <select value={gemini && nd.mode === 'auto' ? 'manual' : nd.mode} onChange={(e) => setNewDraft({ mode: e.target.value })} className={FIELD}>
-              {MODES.filter(([k]) => !gemini || k !== 'auto').map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+            <select value={(gemini || codex) && nd.mode === 'auto' ? 'manual' : nd.mode} onChange={(e) => setNewDraft({ mode: e.target.value })} className={FIELD}>
+              {MODES.filter(([k]) => (!gemini && !codex) || k !== 'auto').map(([k, label]) => <option key={k} value={k}>{label}</option>)}
             </select>
           </Field>
           {gemini && <Field label="Model">
@@ -1028,14 +1048,28 @@ function NewSession() {
               {fam.efforts.map((x) => <option key={x} value={x}>{x}</option>)}
             </select>
           </Field>}
-          {!gemini && <Field label="Model">
+          {codex && <Field label="Model">
+            <select value={nd.cmodel} onChange={(e) => setNewDraft({ cmodel: e.target.value })} className={FIELD}>
+              <option value="auto">Auto</option>
+              <option value="">Default</option>
+              {nd.cmodel && !cauto && !codexModels.some((m) => m.id === nd.cmodel) && <option value={nd.cmodel}>{nd.cmodel}</option>}
+              {codexModels.map((m) => <option key={m.id} value={m.id}>{m.id}</option>)}
+            </select>
+          </Field>}
+          {codex && <Field label="Effort">
+            <select value={cauto || !cefforts.includes(nd.ceffort) ? '' : nd.ceffort} disabled={cauto} onChange={(e) => setNewDraft({ ceffort: e.target.value })} className={`${FIELD} disabled:opacity-60`}>
+              <option value="">{cauto ? 'Auto' : 'Default'}</option>
+              {cefforts.map((x) => <option key={x} value={x}>{x}</option>)}
+            </select>
+          </Field>}
+          {!gemini && !codex && <Field label="Model">
             <select value={!router && nd.model === 'auto' ? '' : nd.model} onChange={(e) => setNewDraft({ model: e.target.value })} className={FIELD}>
               {router && <option value="auto">Auto</option>}
               <option value="">Default</option>
               {MODELS.map((m) => <option key={m} value={m}>{m}</option>)}
             </select>
           </Field>}
-          {!gemini && <Field label="Effort">
+          {!gemini && !codex && <Field label="Effort">
             <select value={auto ? '' : nd.effort} disabled={auto} onChange={(e) => setNewDraft({ effort: e.target.value })} className={`${FIELD} disabled:opacity-60`}>
               <option value="">{auto ? 'Auto' : 'Default'}</option>
               {EFFORTS.map((x) => <option key={x} value={x}>{x}</option>)}
@@ -1044,6 +1078,8 @@ function NewSession() {
           <p className="col-span-full text-[11px] text-faint">
             {gemini && gauto ? `${fullNameOf('gemini')} runs this chat on Neon, and Auto picks the effort for each message. Choosing them by hand, here or later in the session menu, keeps them fixed.`
               : gemini ? `${fullNameOf('gemini')} runs this chat. Neon is the quick one; Carbon thinks longer before it answers. ${fullNameOf('claude')} only writes code when ${nameOf('gemini')} hands it some; Astra reviews it.`
+              : codex && cauto ? `${fullNameOf('codex')} runs this chat on its default model, and Auto picks the effort for each message. Choosing them by hand, here or later in the session menu, keeps them fixed.`
+              : codex ? `${fullNameOf('codex')} runs this chat, on your ChatGPT subscription. ${fullNameOf('claude')} advises and reviews where it is installed.`
               : byLink || nd.contextId
               ? 'Claude reads that background before it answers. It stays fixed for this session.'
               : auto ? 'Auto picks the model and effort for each message. Choosing them by hand, here or later in the session menu, keeps them fixed.'

@@ -1,9 +1,9 @@
 // Saved setups: the launch choices used together, under a name, with an extra instruction and a note on when to use it
 // (server/crew.ts). The new-chat form lists the ones of the current boss; a Gemini boss reads the notes before it hands work off.
 import { useEffect, useRef, useState } from 'react';
-import { useStore, saveSetup, deleteSetup, toast, MODELS, EFFORTS, MODES, type Setup } from './store';
+import { useStore, saveSetup, deleteSetup, toast, MODELS, EFFORTS, MODES, codexEfforts, type Setup } from './store';
 import { Modal } from './ui';
-import { fullNameOf, nameOf } from './called';
+import { BOSSES, fullNameOf, nameOf } from './called';
 import { RulesModal } from './RulesModal';
 import { isSetupDirty, type SetupDraft } from './setup-draft';
 
@@ -16,6 +16,7 @@ const SAVE_TIMEOUT_MS = 15_000;
 export function SetupsPanel({ boss, onClose }: { boss: Setup['boss']; onClose: () => void }) {
   const all = useStore((s) => s.setups);
   const fams = useStore((s) => s.gemini);
+  const codexModels = useStore((s) => s.codexModels);
   const router = useStore((s) => s.router);
   const [edit, setEdit] = useState<SetupDraft | null>(null);
   const [initial, setInitial] = useState<SetupDraft | null>(null); // the form as it was opened
@@ -28,7 +29,7 @@ export function SetupsPanel({ boss, onClose }: { boss: Setup['boss']; onClose: (
   const [sure, setSure] = useState<string | null>(null); // a delete is asked twice: it cannot be undone
   useEffect(() => () => { saveSeq.current++; saveCtl.current?.abort(); }, []);
   const famName = (id: string | null) => fams.find((f) => f.id === id)?.name ?? id ?? 'default';
-  const levels = edit?.boss === 'gemini' ? fams.find((f) => f.id === edit.model)?.efforts ?? fams[0]?.efforts ?? [] : EFFORTS;
+  const levels = edit?.boss === 'gemini' ? fams.find((f) => f.id === edit.model)?.efforts ?? fams[0]?.efforts ?? [] : edit?.boss === 'codex' ? codexEfforts(edit.model === 'auto' ? null : edit.model, codexModels) : EFFORTS;
   const dirty = !!edit && !!initial && isSetupDirty(initial, edit);
   const cancelInFlightSave = (reason?: string) => {
     saveSeq.current++;
@@ -74,20 +75,24 @@ export function SetupsPanel({ boss, onClose }: { boss: Setup['boss']; onClose: (
           <input required maxLength={60} value={edit.name ?? ''} onChange={(e) => put({ name: e.target.value })} placeholder="Quick answers, Deep think, Coder" className={FIELD} />
         </label>
         <label className={LABEL}>Runs on
-          <select value={edit.boss} onChange={(e) => put({ boss: e.target.value as Setup['boss'], model: null, effort: null })} className={FIELD}>
-            <option value="claude">{fullNameOf('claude')}</option>
-            <option value="gemini">{fullNameOf('gemini')}</option>
+          <select value={edit.boss} onChange={(e) => put({ boss: e.target.value as Setup['boss'], model: null, effort: null, ...(e.target.value !== 'claude' && edit.mode === 'auto' ? { mode: 'manual' } : {}) })} className={FIELD}>
+            {BOSSES.map((b) => <option key={b} value={b}>{fullNameOf(b)}</option>)}
           </select>
         </label>
         <label className={LABEL}>Permissions
           <select value={edit.mode ?? 'bypassPermissions'} onChange={(e) => put({ mode: e.target.value })} className={FIELD}>
-            {MODES.filter(([k]) => edit.boss !== 'gemini' || k !== 'auto').map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+            {MODES.filter(([k]) => edit.boss === 'claude' || k !== 'auto').map(([k, label]) => <option key={k} value={k}>{label}</option>)}
           </select>
         </label>
         <label className={LABEL}>Model
-          <select value={edit.model ?? ''} onChange={(e) => put({ model: e.target.value || null })} className={FIELD}>
+          <select value={edit.model ?? ''} onChange={(e) => put({ model: e.target.value || null, ...(edit.boss === 'codex' && edit.effort && !codexEfforts(e.target.value === 'auto' ? null : e.target.value, codexModels).includes(edit.effort) ? { effort: null } : {}) })} className={FIELD}>
             <option value="">Default</option>
             {edit.boss === 'gemini' ? fams.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)
+              : edit.boss === 'codex' ? <>
+                <option value="auto">Auto</option>
+                {edit.model && edit.model !== 'auto' && !codexModels.some((m) => m.id === edit.model) && <option value={edit.model}>{edit.model}</option>}
+                {codexModels.map((m) => <option key={m.id} value={m.id}>{m.id}</option>)}
+              </>
               : <>{router && <option value="auto">Auto</option>}{MODELS.map((m) => <option key={m} value={m}>{m}</option>)}</>}
           </select>
         </label>
@@ -104,7 +109,7 @@ export function SetupsPanel({ boss, onClose }: { boss: Setup['boss']; onClose: (
           <textarea rows={4} maxLength={4000} value={edit.prompt ?? ''} onChange={(e) => put({ prompt: e.target.value })} className={FIELD} />
         </label>
         {edit.boss === 'claude' && <p className="col-span-2 text-[11px] text-faint">When {nameOf('gemini')} starts a {nameOf('claude')} worker with this setup, the note and the extra instruction are used. The worker's model and effort always come from the server's settings.</p>}
-        {!phoneLocked && (edit.boss === 'gemini' || !!edit.prompt?.trim()) && <div className="col-span-2"><button type="button" onClick={() => setPreview(true)} className={BTN}>Preview rules</button></div>}
+        {!phoneLocked && (edit.boss !== 'claude' || !!edit.prompt?.trim()) && <div className="col-span-2"><button type="button" onClick={() => setPreview(true)} className={BTN}>Preview rules</button></div>}
       </fieldset>
       {confirmDiscard && dirty && !saving && (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-xs text-warn-ink">
@@ -137,7 +142,7 @@ export function SetupsPanel({ boss, onClose }: { boss: Setup['boss']; onClose: (
             <div className="flex items-center gap-2">
               <div className="min-w-0 flex-1">
                 <div className="truncate font-bold">{s.name}</div>
-                <div className="truncate text-xs text-mute">{s.boss === 'gemini' ? `${fullNameOf('gemini')} · ${famName(s.model)}` : `${fullNameOf('claude')} · ${s.model ?? 'default'}`}{s.effort ? ` · ${s.effort}` : ''}{s.prompt ? ' · has an extra instruction' : ''}</div>
+                <div className="truncate text-xs text-mute">{s.boss === 'gemini' ? `${fullNameOf('gemini')} · ${famName(s.model)}` : `${fullNameOf(s.boss)} · ${s.model ?? 'default'}`}{s.effort ? ` · ${s.effort}` : ''}{s.prompt ? ' · has an extra instruction' : ''}</div>
               </div>
               <button onClick={() => openForm(s)} className={BTN}>Edit</button>
               <button onClick={() => { if (sure === s.id) { setSure(null); void deleteSetup(s.id); } else setSure(s.id); }} className={BTN} aria-label={`${sure === s.id ? 'Really delete' : 'Delete'} ${s.name}`}>{sure === s.id ? 'Really delete' : 'Delete'}</button>

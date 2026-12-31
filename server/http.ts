@@ -17,7 +17,7 @@ import { pipeline } from 'node:stream/promises';
 import { WebSocketServer, WebSocket } from 'ws';
 import { config, projectDirFor } from './config.ts';
 import { readBuild } from './build.ts';
-import { atomicJson, readProviderState, statePath, journalPath, GEMINI_MODELS, GEMINI_EFFORTS } from './provider-state.ts';
+import { atomicJson, codexModel, codexModelEfforts, isBoss, isCodexFallback, readProviderState, sessionBoss, statePath, journalPath, CODEX_DEFAULT_MODEL, CODEX_EFFORTS, CODEX_MODELS, GEMINI_MODELS, GEMINI_EFFORTS, type Boss, type ProviderState } from './provider-state.ts';
 import type { Prefs } from './db.ts';
 import { prefs, groups, voiceGroup, mutate, undo, authDb, pushDb, meta, origins, tx } from './db.ts';
 import * as auth from './auth.ts';
@@ -41,7 +41,8 @@ import * as voice from './voice.ts';
 import * as afterspeech from './afterspeech.ts';
 import * as crew from './crew.ts';
 import { Effects, Later } from './effects.ts';
-import { defaultRulesSources, previewGeminiRules, type RulesPreview } from './gemini-rules.ts';
+import { defaultRulesSources, previewCodexRules, previewGeminiRules, type RulesPreview } from './gemini-rules.ts';
+import { isRunnable } from './platform.ts';
 import { resolveGuidePaths } from './guide.ts';
 import { WORKER_POLICY, WORKER_TOOLS } from './worker-policy.ts';
 import { HealthBoard, CrashTracker, buildHealthSnapshot, healthSignature, nextHealthExpiry, type HealthEntry, type HealthSnapshot } from './health.ts';
@@ -51,9 +52,11 @@ import { Readable } from 'node:stream';
 
 /** Where the owner's files live, as they stand now. Paths of this computer: never for a locked phone. */
 const currentGuide = () => resolveGuidePaths({
-  repoRoot: path.resolve(import.meta.dirname, '..'), claudeMd: defaultRulesSources().claudeMd, geminiRules: config.geminiRules, policyResolver: config.policyResolver,
+  repoRoot: path.resolve(import.meta.dirname, '..'), claudeMd: defaultRulesSources().claudeMd, geminiRules: config.geminiRules, codexRules: config.codexRules, policyResolver: config.policyResolver,
   dataDir: config.dataDir, workerModel: config.workerModel, workerEffort: config.workerEffort,
 });
+/** The Codex models a chat may be set to, each with the reasoning efforts it takes: the known ones, and the one the settings name. */
+const codexModels = () => [...new Set([...CODEX_MODELS, ...(config.codexModel ? [config.codexModel] : [])])].map((id) => ({ id, efforts: codexModelEfforts(id) }));
 const guideMessage = () => ({ t: 'guide', guide: currentGuide(), defaultCwd: config.defaultCwd });
 
 type Via = 'local' | 'public' | 'tailnet';
@@ -82,8 +85,8 @@ function gate(req: http.IncomingMessage): Gate {
   return { ok: true, origin: `http://${host}`, via: 'local', ip: 'local' };
 }
 
-// Public pages reachable without a session: the sign-in page and what an install prompt needs.
-const PUBLIC_FILES = new Set(['/auth/', '/auth/index.html', '/auth/auth.js', '/auth/webauthn.js', '/icon.svg', '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/icon-talk-192.png', '/manifest.webmanifest']);
+// Public pages reachable without a session: the sign-in page, what an install prompt needs, and the licenses of what these pages are built from.
+const PUBLIC_FILES = new Set(['/auth/', '/auth/index.html', '/auth/auth.js', '/auth/webauthn.js', '/icon.svg', '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/icon-talk-192.png', '/manifest.webmanifest', '/THIRD-PARTY-LICENSES.txt']);
 
 const SECURITY_HEADERS: Record<string, string> = {
   'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
@@ -95,7 +98,7 @@ const SECURITY_HEADERS: Record<string, string> = {
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml',
   '.png': 'image/png', '.woff2': 'font/woff2', '.woff': 'font/woff', '.json': 'application/json',
-  '.webmanifest': 'application/manifest+json', '.ico': 'image/x-icon', '.mp3': 'audio/mpeg',
+  '.webmanifest': 'application/manifest+json', '.ico': 'image/x-icon', '.mp3': 'audio/mpeg', '.txt': 'text/plain; charset=utf-8',
 };
 
 // Over the public hostname nothing may be cached by Cloudflare or anyone else, and nothing indexed.
@@ -187,8 +190,14 @@ const LOCKED_POSTS = /^\/api\/(voice\/(transcribe|speak|route|ended)|push\/subsc
 const LOCKED_NO: Record<string, string> = { peek: 'open a worker', branch: 'branch a chat', terminal: 'open a terminal', takeover: 'take over a chat', takeoverAll: 'take over chats', mode: 'change permissions',
   model: 'change the model', effort: 'change the effort', autoroute: 'change auto-pick', autocompact: 'change auto-compact', retryClaude: 'try Claude again', respond: 'answer this', heartbeat: 'end the heartbeat', stopTask: 'stop a task' };
 
-/** The Gemini rule sheet's hooks (gemini-rules.ts rulesMonitor): look at it again, rewrite it, and show it beside its sources. retryHealth: the board's line for workers tried again (crew.ts WorkerRetrier); without one the server claims its own. */
-export type RulesHooks = { syncRules?: () => void; refreshRules?: () => { bytes: number; sum: string } | Promise<{ bytes: number; sum: string }>; previewRules?: () => RulesPreview; retryHealth?: HealthEntry };
+/** What Codex cannot do for a locked phone, as each refusal says it. */
+const NO_LOCKED_CODEX = 'Codex cannot be held to a locked phone\'s limits. Unlock your phone, or switch to Claude or Gemini.';
+/** Why a locked phone may not write in this chat now: Codex would answer, its own or standing in for Claude. Null when it may. */
+const lockedCodex = (st: ProviderState): string | null => (sessionBoss(st) === 'codex' ? NO_LOCKED_CODEX
+  : isCodexFallback(st) && (st.retryAt ?? Infinity) > Date.now() ? 'Codex runs this chat until Claude\'s limit resets, and it cannot be held to a locked phone\'s limits. Unlock your phone to use it, or start a new chat.' : null);
+type SheetHooks = { syncRules?: () => void; refreshRules?: () => { bytes: number; sum: string } | Promise<{ bytes: number; sum: string }>; previewRules?: () => RulesPreview };
+/** The Gemini rule sheet's hooks (gemini-rules.ts rulesMonitor): look at it again, rewrite it, and show it beside its sources. codexRules: the same for Codex's sheet. retryHealth: the board's line for workers tried again (crew.ts WorkerRetrier); without one the server claims its own. */
+export type RulesHooks = SheetHooks & { codexRules?: SheetHooks; retryHealth?: HealthEntry };
 
 /** `shutdown`: ends the server in order. Nothing new is taken on, what is under way gets up to `timeoutMs`, and what does not finish stays on record for the next start. */
 export function startServer(catalog: Catalog, engine: Engine, own: Ownership, passedEffects?: Effects, health: HealthBoard = new HealthBoard(), rules: RulesHooks = {}): http.Server & { shutdown(timeoutMs?: number): Promise<void> } {
@@ -196,13 +205,14 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
   const clients = new Set<Client>();
   let closing = false;
   const polls = new Set<http.ServerResponse>(); // requests held open on purpose (the phone's link): ended first at a shutdown
-  /** The master switch: who runs every chat made from now on. Claude unless it was flipped. */
-  const boss = (): 'claude' | 'gemini' => (meta.get('boss') === 'gemini' ? 'gemini' : 'claude');
+  /** The master switch: who runs every chat made from now on. Until it is first flipped, whoever SB_DEFAULT_BOSS names, else Claude. */
+  const boss = (): Boss => { const b = meta.get('boss'); return isBoss(b) ? b : config.defaultBoss; };
+  router.followBoss(boss);
   /** Who runs a chat, for the desktop talk keys; null when its state file cannot be read, so a damaged one never fails the key. */
-  const chatBoss = (id: string): 'claude' | 'gemini' | null => {
+  const chatBoss = (id: string): Boss | null => {
     try {
-      const st: unknown = readProviderState(config.dataDir, id);
-      return st && typeof st === 'object' ? ((st as { provider?: unknown }).provider === 'gemini' ? 'gemini' : 'claude') : null;
+      const st = readProviderState(config.dataDir, id);
+      return st && typeof st === 'object' ? sessionBoss(st) : null;
     } catch { return null; }
   };
   const broadcast = (msg: object, only?: (c: Client) => boolean) => {
@@ -530,6 +540,10 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
     }
     if (req.method === 'GET' && parts[1] === 'rules' && parts[2] === 'preview' && parts.length === 3) {
       if (fromLocked()) return send(res, 403, { error: 'Unlock your phone to view rules.' });
+      // ?boss=codex: that sheet; Gemini's when it does not say.
+      const which = url.searchParams.get('boss') ?? 'gemini';
+      if (which !== 'gemini' && which !== 'codex') return send(res, 400, { error: 'boss must be gemini or codex' });
+      if (which === 'codex') return send(res, 200, rules.codexRules?.previewRules ? rules.codexRules.previewRules() : previewCodexRules(config.codexRules));
       return send(res, 200, rules.previewRules ? rules.previewRules() : previewGeminiRules(config.geminiRules));
     }
     if (req.method === 'GET' && parts[1] === 'devices') return send(res, 200, { publicOrigin: config.publicOrigin, devices: authDb.devices(), via: g.via });
@@ -672,10 +686,10 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
 
     // The master switch: who runs every chat made from now on. Chats that exist keep the boss they started with.
     if (parts[1] === 'boss' && parts.length === 2) {
-      if (body.boss !== 'claude' && body.boss !== 'gemini') throw new UserError('boss must be claude or gemini');
+      if (!isBoss(body.boss)) throw new UserError('boss must be claude, gemini or codex');
       meta.set('boss', body.boss);
       broadcast({ t: 'boss', boss: boss() });
-      rules.syncRules?.(); // no usable rule sheet matters more while Gemini is the boss
+      rules.syncRules?.(); rules.codexRules?.syncRules?.(); // no usable rule sheet matters more while its boss has the switch
       if (boss() === 'gemini') void refreshGemini();
       return send(res, 200, { ok: true, boss: boss() });
     }
@@ -718,8 +732,8 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
       const text = voice.speakable(String(body.text ?? '').slice(0, 20_000));
       if (!text) throw new UserError('Nothing to read out');
       const sid = typeof body.sid === 'string' && validId(body.sid) ? body.sid : null;
-      // A reply from a chat Gemini runs is read in that boss's own voice, when it has one; every other one in the voice picked on the page.
-      const id = voice.queue(text, sid && voice.GEMINI_VOICE && readProviderState(config.dataDir, sid).provider === 'gemini' ? voice.GEMINI_VOICE : body.voice);
+      // A reply from a chat Gemini or Codex runs is read in that boss's own voice, when it has one; every other one in the voice picked on the page.
+      const id = voice.queue(text, (sid && voice.ownVoice(chatBoss(sid))) || body.voice);
       // a routine armed for this chat goes once this reply has been heard (afterspeech.ts)
       afterspeech.claim(id, sid);
       return send(res, 200, { ok: true, id });
@@ -727,12 +741,12 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
     if (parts[1] === 'voice' && parts[2] === 'route' && parts.length === 3) {
       // Push-to-talk keys ask who their words are for before they send them: words that open with a boss's name
       // go to a chat of that boss, and one breath can call both. `here`: the chat open on that computer.
-      // `to`: the chat a part goes to, null for a new one. `who`: who answers it, claude or gemini.
+      // `to`: the chat a part goes to, null for a new one. `who`: who answers it: claude, gemini or codex.
       const here = typeof body.here === 'string' && validId(body.here) && catalog.view(body.here) ? body.here : null;
       const open = here ? chatBoss(here) : null;
-      // `last`: the chat of each boss those keys last sent to. A part for the boss who does not run the open chat goes back
+      // `last`: the chat of each boss those keys last sent to. A part for a boss who does not run the open chat goes back
       // there while it is still its own and not archived; else it starts a new one (to: null).
-      const known = (b: 'claude' | 'gemini') => {
+      const known = (b: Boss) => {
         const id = body.last?.[b], v = typeof id === 'string' && validId(id) ? catalog.view(id) : null;
         return v && !v.archived && chatBoss(id) === b ? (id as string) : null;
       };
@@ -1003,7 +1017,7 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
     ws.on('pong', () => { c.alive = true; });
     ws.on('close', () => { clients.delete(c); inbox.gone(c); watch.dropAll(c, catalog); });
     const list = remember(catalog.list());
-    ws.send(JSON.stringify({ t: 'hello', locked: clientLocked(c), voicePasscode: passcodeStatus().configured, voiceUntil: c.voiceUntil, passcodePrompt: c.auth ? publicPrompt(pendingPrompts.get(c.auth.id)) : null, health: clientLocked(c) ? null : healthFor(c), workerPolicy: clientLocked(c) ? null : SANDBOX, sessions: list, groups: groupList(), rate: engine.rate, defaultCwd: clientLocked(c) ? '' : config.defaultCwd, guide: clientLocked(c) ? null : currentGuide(), via, publicOrigin: config.publicOrigin, pushKey: push.publicKey, compact: { pct: config.compactPct, tokens: config.compactTokens, quietMin: config.compactQuietMs / 60_000 }, router: config.routerCmd.length > 0, boss: boss(), names: { claude: config.claudeName, gemini: config.geminiName, heard: { claude: config.claudeHeard, gemini: config.geminiHeard } }, setups: crew.setups.list(), gemini: crew.gemini.families(), build: currentBuild }));
+    ws.send(JSON.stringify({ t: 'hello', locked: clientLocked(c), voicePasscode: passcodeStatus().configured, voiceUntil: c.voiceUntil, passcodePrompt: c.auth ? publicPrompt(pendingPrompts.get(c.auth.id)) : null, health: clientLocked(c) ? null : healthFor(c), workerPolicy: clientLocked(c) ? null : SANDBOX, sessions: list, groups: groupList(), rate: engine.rate, defaultCwd: clientLocked(c) ? '' : config.defaultCwd, guide: clientLocked(c) ? null : currentGuide(), via, publicOrigin: config.publicOrigin, pushKey: push.publicKey, compact: { pct: config.compactPct, tokens: config.compactTokens, quietMin: config.compactQuietMs / 60_000 }, router: config.routerCmd.length > 0, boss: boss(), names: { claude: config.claudeName, gemini: config.geminiName, codex: config.codexName, heard: { claude: config.claudeHeard, gemini: config.geminiHeard, codex: config.codexHeard } }, setups: crew.setups.list(), gemini: crew.gemini.families(), codexModels: codexModels(), build: currentBuild }));
     ws.on('message', async (data) => {
       if (closing) return; // unanswered: the page asks again, under the same ids, once it is back
       // A signed-in socket is only as good as its session, checked on every command.
@@ -1057,10 +1071,10 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
     if (runLocked) return { note: lockedNote(), env: {} };
     const x = await context.launchExtra(sid);
     const parent = prefs.get(sid)?.branch_of;
-    const claude = readProviderState(config.dataDir, sid).provider !== 'gemini';
+    const claude = sessionBoss(readProviderState(config.dataDir, sid)) === 'claude';
     // Claude resumes with the locked note in its history; Gemini had it in a session of its own (provider.ts startGemini).
     const unlocked = swapped && claude ? 'The phone is now unlocked; full tools are available again.' : null;
-    // A saved setup's extra instruction: here for a Claude-run chat; a Gemini-run one gets it after its rule sheet (engine.ts launch).
+    // A saved setup's extra instruction: here for a Claude-run chat; one Gemini or Codex runs gets it after its rule sheet (engine.ts launch).
     const setup = prefs.get(sid)?.setup_prompt && claude ? crew.setupNote(prefs.get(sid)!.setup_prompt!) : null;
     return { note: [unlocked, parent ? branchNote(parent, forking) : null, setup, x.note].filter(Boolean).join('\n\n') || null, env: x.env };
   };
@@ -1114,7 +1128,8 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
     if (conv?.has(msg.uuid)) return { duplicate: true }; // a retry that already arrived
     open(); // before a process is stopped or started for it
     const st = readProviderState(config.dataDir, id);
-    if (runLocked && st.provider === 'codex' && (st.retryAt ?? Infinity) > Date.now()) throw new UserError('Codex runs this chat until Claude\'s limit resets, and it cannot be held to a locked phone\'s limits. Unlock your phone to use it, or start a new chat.');
+    const no = runLocked ? lockedCodex(st) : null;
+    if (no) throw new UserError(no);
     if (!runLocked && prefs.get(id)?.perm_mode === LOCKED) { prefs.set(id, { perm_mode: null }); catalog.touch(id); } // from before locking was the phone's
     const swapped = await swapRuntime(id, runLocked);
     sendCheck(); // stopping it was a wait
@@ -1151,6 +1166,12 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
 
   /** A Gemini family as a chat stores it: one Google's tool lists (or an old short name); anything else is null, the default. */
   const geminiFamily = (v: unknown): string | null => (typeof v === 'string' && (Object.hasOwn(GEMINI_MODELS, v) || crew.gemini.families().some((f) => f.id === v)) ? v : null);
+  /** A Codex model and effort from a client, checked together: none picked is Codex's default, and an effort the model does not have is refused. */
+  const codexPick = (model: unknown, effort: unknown): { model: string | null; effort: string | null } => {
+    const id = crew.pickCodexModel(model), level = pick(CODEX_EFFORTS, effort, 'effort'), runs = id ?? (config.codexModel || CODEX_DEFAULT_MODEL);
+    if (level && !codexModelEfforts(runs).includes(level)) throw new UserError(`${runs} has no ${level} effort. Set the effort to one it has: ${codexModelEfforts(runs).join(', ')}.`);
+    return { model: id, effort: level };
+  };
   const famOf = (v: string | null | undefined) => crew.gemini.families().find((f) => f.id === (v && Object.hasOwn(GEMINI_MODELS, v) ? GEMINI_MODELS[v] : v));
 
   // ---- A Gemini-run chat's boss tools (crew.ts): workers, their finish notices, heartbeats ----
@@ -1184,19 +1205,23 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
     // An uncertain send may have arrived: its record stays, so a finish is still reported.
     try { await inject(worker, text, { kind: 'worker_assignment', sourceSession: parent, taskId: uuid }, uuid); } catch (e) { if (!(e instanceof UserError && e.ambiguous)) crew.dues.remove(uuid); throw e; }
   };
+  const FRESH_REVIEW = path.resolve(import.meta.dirname, '..', 'scripts', 'fresh-review.mjs');
+  const NO_CLAUDE = 'Claude Code is not installed on this computer (SB_CLAUDE_BIN names no command that can run), so no Claude worker can be started. Do the work yourself or with your own subagents.';
   async function crewCall(sid: string, tool: string, a: any): Promise<unknown> {
     const said = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
     switch (tool) {
       case 'list_setups': {
-        const coder = await executor().catch((e) => ({ unavailable: (e as Error).message }));
+        const claude = isRunnable(config.claudeBin), coder = claude ? await executor().catch((e) => ({ unavailable: (e as Error).message })) : { unavailable: NO_CLAUDE };
         return {
           setups: crew.setups.list().map((s) => ({ name: s.name, runs_on: s.boss, model: s.model, effort: s.effort, when_to_use: s.notes, has_extra_instruction: !!s.prompt })),
+          claude_available: claude,
           workers: [{ who: 'claude', does: 'Writes code and nothing else, unless its task explicitly asks for a read-only review. Its model and effort come from the hub\'s own settings, never from a setup.', ...coder }],
-          also: 'Astra is not a worker chat: reach it through the codex tools (codex_review, codex_run, codex_second_opinion).',
+          also: `Astra is not a worker chat: reach it through the codex tools (codex_review, codex_run, codex_second_opinion).${claude ? '' : ` Without Claude, write the code yourself or with your own subagents. Reviews, plan checks and fact checks go to Astra, or, with no Codex either, to: node ${FRESH_REVIEW} --provider gemini`}`,
         };
       }
       case 'start_worker': {
         if (a.who !== 'claude') throw new UserError('Only a Claude worker can be started: who must be "claude".');
+        if (!isRunnable(config.claudeBin)) throw new UserError(NO_CLAUDE);
         const task = said(a.task, 100_000);
         if (!task) throw new UserError('Give the worker its task.');
         const setup = a.setup ? crew.setups.list().find((s) => s.boss === 'claude' && s.name.toLowerCase() === said(a.setup, 60).toLowerCase()) : null;
@@ -1562,15 +1587,15 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
   /**
    * Auto-pick, inside the session gate right before a message goes out: the judge's model and
    * effort become the session's (see router.ts). Leaves the session alone when the owner picked
-   * by hand, it is on Codex, held by a terminal or busy (a message sent mid-turn joins the running
+   * by hand, Codex stands in there for Claude, it is held by a terminal or busy (a message sent mid-turn joins the running
    * turn), or the judge cannot say. Never holds the message back: it goes out on whatever claude confirmed.
-   * A chat Gemini runs stays on Neon and gets only its level picked (router.ts decideGemini), a small spoken command with no
-   * judge at all.
+   * A chat Gemini runs stays on Neon and gets only its level picked (router.ts decideGemini), one Codex runs stays on its model and
+   * gets only its effort (decideCodex); a small spoken command goes with no judge at all in either.
    */
   const route = async (sid: string, items: Item[], text: string, pictures: number, live: () => void) => {
     const p = prefs.get(sid), v = catalog.view(sid);
-    const gemini = v?.provider === 'gemini';
-    if ((!gemini && (v?.provider ?? 'claude') !== 'claude') || v?.where === 'terminal' || text.trim().startsWith('/')) return;
+    const gemini = v?.provider === 'gemini', codex = v?.boss === 'codex';
+    if ((!gemini && !codex && (v?.provider ?? 'claude') !== 'claude') || v?.where === 'terminal' || text.trim().startsWith('/')) return;
     const settled = () => !engine.runtimes.has(sid) || engine.isSettled(sid);
     if (!settled()) return;
     const at = () => {
@@ -1581,15 +1606,16 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
     };
     const standing = () => router.fableState(engine.rate, (info, t) => engine.noteRate(info, t));
     // A pin is the owner's: the one thing done for it is to undo the Fable fallback once Fable has room.
+    if (p?.route_pin && codex) return;
     if (p?.route_pin) { await backToPin(sid, at, settled, standing, live); return; }
     const judged = config.routerCmd.length > 0;
-    if (gemini) {
+    if (gemini || codex) {
       const pk = router.fastLightVoice(text, pictures) ?? (judged ? await router.judge(router.promptFor(items, text, pictures)) : null);
       live(); // the judge was a wait
       if (prefs.get(sid)?.route_pin || !settled()) return;
       // The stored family: the process reports a full id, level included.
       const cur = { model: prefs.get(sid)?.model ?? '', effort: at().effort };
-      const d = router.decideGemini(pk, cur, { text });
+      const d = codex ? router.decideCodex(pk, cur, { text, defaultModel: config.codexModel }) : router.decideGemini(pk, cur, { text });
       await switchTo(sid, cur, d, cur.model === d.model, pk ? ` (rated ${pk.model}/${pk.effort})` : ' (no rating)');
       return;
     }
@@ -1711,17 +1737,18 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
       if (c.auth) clearPrompt(c.auth.id, typeof m.promptId === 'string' ? m.promptId : undefined);
       return {};
     }
-    // The System health panel: one owed delivery tried now, a worker's retry called off, one crash taken off the list, and the Gemini rule sheet rewritten.
+    // The System health panel: one owed delivery tried now, a worker's retry called off, one crash taken off the list, and a rule sheet rewritten.
     if (m.t === 'healthRetry' || m.t === 'healthCancelRetry' || m.t === 'healthDismiss' || m.t === 'healthRefreshRules') {
       signedIn();
       if (clientLocked(c)) throw new UserError('Unlock your phone to manage system health.');
       if (m.t === 'healthRefreshRules') {
-        if (!rules.refreshRules) throw new UserError('Gemini rules refresh is not configured on this server.');
+        const sheet = m.boss === 'codex' ? { name: 'Codex', refresh: rules.codexRules?.refreshRules } : { name: 'Gemini', refresh: rules.refreshRules };
+        if (!sheet.refresh) throw new UserError(`${sheet.name} rules refresh is not configured on this server.`);
         try {
-          const done = await rules.refreshRules();
+          const done = await sheet.refresh();
           broadcast(guideMessage(), (x) => !clientLocked(x)); // the sheet is there now, whatever the guide said
           return { ...done };
-        } catch (e) { throw e instanceof UserError ? e : new UserError(`Gemini rules were not refreshed: ${(e as Error).message}`); }
+        } catch (e) { throw e instanceof UserError ? e : new UserError(`${sheet.name} rules were not refreshed: ${(e as Error).message}`); }
         finally { scheduleHealth(); }
       }
       const named = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 120;
@@ -1803,6 +1830,12 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
         const wasLocked = clientLocked(c);
         const mode = wasLocked ? null : storedMode(m.mode); // being locked is the phone's, never kept with the chat
         const text = typeof m.text === 'string' ? m.text.slice(0, 400_000) : '';
+        // First of all: a locked phone that would reach Codex leaves no trace, and the files it brings stay where they are.
+        if (wasLocked) {
+          const made = m.t === 'send' || prefs.get(id)?.created_by === 'ui'; // a new chat asked for twice is the chat it became
+          const no = made ? lockedCodex(readProviderState(config.dataDir, id)) : bossFor(boss(), LOCKED, router.isVoice(text), m.boss, false, called(text)) === 'codex' ? NO_LOCKED_CODEX : null;
+          if (no) throw new UserError(no);
+        }
         const noCommand = () => { if (text.trim().startsWith('/') && clientLocked(c)) throw new UserError('Commands are off while your phone is locked.'); };
         const images: Image[] = (Array.isArray(m.images) ? m.images : []).slice(0, 8).map((im: any) => {
           if (!IMAGE_TYPES.has(im?.media_type) || typeof im.data !== 'string') throw new UserError('Unsupported image');
@@ -1829,6 +1862,7 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
         let fresh = false;
         if (m.t === 'new' && prefs.get(id)?.created_by !== 'ui') {
           if (catalog.view(id)) throw new UserError('That session id is already in use');
+          const runsIt = () => bossFor(boss(), wasLocked ? LOCKED : mode, router.isVoice(text), m.boss, canPickBoss(c.via, m.contextId), called(text)); // who runs this chat, for good
           // The background this session starts with is fixed here, for good: see context.ts.
           const ctx = wasLocked ? null : await context.pick(m.contextId); // a locked phone attaches no client background
           live(); // asking for the list was a wait
@@ -1839,13 +1873,15 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
             if (!wasLocked && clientLocked(c)) throw new UserError('Phone locked before this chat started. Send again to start it while locked.');
             const name = typeof m.name === 'string' && m.name.trim() ? m.name.trim().slice(0, 120) : null;
             let gid = m.groupId && groups.get(String(m.groupId)) ? String(m.groupId) : null;
-            const by = bossFor(boss(), wasLocked ? LOCKED : mode, router.isVoice(text), m.boss, canPickBoss(c.via, m.contextId), called(text)); // who runs this chat, for good
+            const by = runsIt();
+            if (by === 'codex' && wasLocked) throw new UserError(NO_LOCKED_CODEX); // the switch moved during that wait
+            if (by === 'codex' && mode === 'auto') throw new UserError(crew.NO_CODEX_AUTO);
             // Named in its words, by a page that did not know that and filled in the other boss's model: their own default, Auto, which
             // takes no level along. A model that is their own was picked for them, and is kept with its level.
-            const his = m.model === 'auto' || (by === 'gemini' ? geminiFamily(m.model) !== null : (MODELS as readonly string[]).includes(m.model));
+            const his = m.model === 'auto' || (by === 'gemini' ? geminiFamily(m.model) !== null : by === 'codex' ? codexModel(m.model) !== null : (MODELS as readonly string[]).includes(m.model));
             const model = by !== boss() && by !== m.boss && !his ? 'auto' : m.model;
             // Left to auto-pick: asked for, or nothing picked where auto-pick runs (a spoken chat gets its fast half even without a judge).
-            const autoGemini = model === 'auto' || (!model && !m.effort && (config.routerCmd.length > 0 || router.isVoice(text)));
+            const auto = model === 'auto' || (!model && !m.effort && (config.routerCmd.length > 0 || router.isVoice(text)));
             // A chat that starts by voice gets its own group, unless one was picked for it.
             if (!gid && router.isVoice(text)) {
               const v = voiceGroup(by); // each boss's voice chats go in its own group
@@ -1857,7 +1893,9 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
               group_by: m.groupId && gid ? 'owner' : null, // picked on New session = their own choice
               // Auto (per message) leaves model and effort to auto-pick; anything chosen here pins them.
               // Under Gemini the pick is one of its families and levels; anything else (a Claude name from an older page or another app) means its default.
-              ...(by === 'gemini' ? autoGemini ? { model: router.NEON, effort: null, route_pin: 0 } : { model: geminiFamily(model), effort: GEMINI_EFFORTS.includes(m.effort) ? m.effort : null, route_pin: 1 }
+              // Under Codex a model is any name Codex may know; Claude's and Gemini's never count as one.
+              ...(by === 'gemini' ? auto ? { model: router.NEON, effort: null, route_pin: 0 } : { model: geminiFamily(model), effort: GEMINI_EFFORTS.includes(m.effort) ? m.effort : null, route_pin: 1 }
+                : by === 'codex' ? auto ? { model: null, effort: null, route_pin: 0 } : { ...codexPick(model, m.effort), route_pin: 1 }
                 : model === 'auto' ? { model: null, effort: null, route_pin: 0 } : { model: pick(MODELS, model, 'model'), effort: pick(EFFORTS, m.effort, 'effort'), route_pin: 1 }),
               perm_mode: pick(MODES, mode, 'permission mode'),
               context_id: ctx?.id ?? null, context_name: ctx?.name ?? null,
@@ -1866,6 +1904,8 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
             });
             // Made under Gemini as boss, or called by its name (spoken or typed): this chat is Gemini's for good (engine.ts launch reads this record), from a locked phone too.
             if (by === 'gemini') atomicJson(statePath(config.dataDir, id), { provider: 'gemini' });
+            // Codex's says who the boss is too: a record with the provider alone is a Claude chat Codex stands in on.
+            if (by === 'codex') atomicJson(statePath(config.dataDir, id), { provider: 'codex', boss: 'codex' });
             catalog.addDir(projectDirFor(config.defaultCwd));
             catalog.touch(id);
             fresh = true;
@@ -1880,7 +1920,7 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
             noCommand();
             const sameLock = () => { signedIn(); if (clientLocked(c) !== runLocked) throw new UserError('Phone lock state changed before this message was sent. Send again.'); };
             // A new chat's page hears who runs it, as recorded: the switch may have moved since it asked.
-            const runs = m.t === 'new' ? { boss: readProviderState(config.dataDir, id).provider === 'gemini' ? 'gemini' : 'claude' } : {};
+            const runs = m.t === 'new' ? { boss: sessionBoss(readProviderState(config.dataDir, id)) } : {};
             return { ...await sendInto(id, { uuid: m.uuid, text: sent, images }, runLocked, sameLock, c.auth?.id, m.expectedRef ? { ref: m.expectedRef } : undefined), ...runs };
           });
         } catch (e) {
@@ -1928,8 +1968,9 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
           context_id: p?.context_id ?? null, context_name: p?.context_name ?? null, branch_of: id, branch_at: at, route_pin: p?.route_pin ?? null,
           setup_prompt: p?.setup_prompt ?? null,
         });
-        // A branch of a Gemini chat is Gemini's too: its own record (never the parent's agy session), so it does not start on Claude.
+        // A branch of a Gemini or Codex chat is that boss's too: its own record (never the parent's session with the tool), so it does not start on Claude.
         if (v.provider === 'gemini') atomicJson(statePath(config.dataDir, m.newId), { provider: 'gemini' });
+        if (v.boss === 'codex') atomicJson(statePath(config.dataDir, m.newId), { provider: 'codex', boss: 'codex' });
         const token = mutate(`Branched from “${v.title}”`, [['prefs', m.newId, ['archived']]], () => prefs.set(m.newId, { archived: 0 }));
         catalog.addDir(projectDirFor(v.cwd));
         catalog.touch(m.newId);
@@ -1953,6 +1994,7 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
           if (engine.runtimes.has(id)) await engine.control(id, { subtype: 'switchboard_retry_claude' });
           else {
             const state = readProviderState(config.dataDir, id);
+            if (!isCodexFallback(state)) throw new UserError('Codex does not stand in for Claude in this chat, so there is nothing to switch back.');
             state.retryAt = 0; atomicJson(statePath(config.dataDir, id), state);
           }
           catalog.touch(id);
@@ -2004,9 +2046,11 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
       // Model, effort and permission mode: stored for the next launch, and applied to the
       // running process first. Stored only once claude confirms, so the two never disagree.
       case 'model': {
-        if (catalog.view(id)?.provider === 'codex') throw new UserError('Claude model settings return when the chat switches back to Claude.');
+        const codex = catalog.view(id)?.boss === 'codex';
+        if (!codex && catalog.view(id)?.provider === 'codex') throw new UserError('Claude model settings return when the chat switches back to Claude.');
         const gem = catalog.view(id)?.provider === 'gemini';
-        const model = gem ? geminiFamily(m.model) : pick(MODELS, m.model, 'model');
+        const model = gem ? geminiFamily(m.model) : codex ? crew.pickCodexModel(m.model) : pick(MODELS, m.model, 'model');
+        if (codex) codexPick(model, prefs.get(id)?.effort); // refused when the effort it runs at is not one the model has
         if (gem) {
           if (!model) throw new UserError(`Unknown model: ${String(m.model).slice(0, 40)}`);
           const f = famOf(model); const lvl = prefs.get(id)?.effort;
@@ -2018,9 +2062,10 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
         return {};
       }
       case 'effort': {
-        if (catalog.view(id)?.provider === 'codex') throw new UserError('Claude effort settings return when the chat switches back to Claude.');
+        const codex = catalog.view(id)?.boss === 'codex';
+        if (!codex && catalog.view(id)?.provider === 'codex') throw new UserError('Claude effort settings return when the chat switches back to Claude.');
         const gem = catalog.view(id)?.provider === 'gemini';
-        const effort = pick(gem ? GEMINI_EFFORTS : EFFORTS, m.effort, 'effort');
+        const effort = codex ? codexPick(prefs.get(id)?.model, m.effort).effort : pick(gem ? GEMINI_EFFORTS : EFFORTS, m.effort, 'effort');
         const f = gem ? famOf(prefs.get(id)?.model) : undefined;
         if (f && effort && !f.efforts.includes(effort)) throw new UserError(f.efforts.length ? `${f.name} has no ${effort} level.` : `${f.name} has no thinking levels.`);
         await gated(async () => { await setLaunch(id, 'effort', effort); prefs.set(id, { route_pin: 1 }); });
@@ -2037,6 +2082,9 @@ export function startServer(catalog: Catalog, engine: Engine, own: Ownership, pa
         // Plan mode is a live toggle only: claude leaves it by itself once a plan is approved.
         // A process that still has the locked phone's limits keeps them to its end: the next message starts another.
         const limited = () => engine.runtimes.get(id)?.locked === true;
+        const codex = catalog.view(id)?.boss === 'codex';
+        if (codex && m.mode === 'plan') throw new UserError('Codex has no plan mode. Ask it for a plan in a message, or use manual permissions.');
+        if (codex && m.mode === 'auto') throw new UserError(crew.NO_CODEX_AUTO);
         if (m.mode === 'plan') {
           if (limited()) throw new UserError('This chat last answered your locked phone. Send it a message first, then switch to plan mode.');
           await gated(() => engine.control(id, { subtype: 'set_permission_mode', mode: 'plan' }));

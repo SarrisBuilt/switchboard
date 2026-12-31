@@ -31,7 +31,11 @@ test('eligibility: Gemini, started on the hub, not locked, not a worker', () => 
   assert.equal(crew.workspaceEligible('gemini', 'locked', ui), false);
   assert.equal(crew.workspaceEligible('gemini', null, { created_by: 'ui', worker_of: 'boss-chat' }), false);
   assert.equal(crew.workspaceEligible('claude', null, ui), false);
-  assert.equal(crew.workspaceEligible('codex', null, ui), false);
+  assert.equal(crew.workspaceEligible('codex', null, ui), false, 'Codex standing in for Claude');
+  assert.equal(crew.workspaceEligible('codex', null, ui, 'claude'), false, 'the same, said outright');
+  assert.equal(crew.workspaceEligible('codex', null, ui, 'codex'), true, 'Codex as the boss');
+  assert.equal(crew.workspaceEligible('codex', 'locked', ui, 'codex'), false);
+  assert.equal(crew.workspaceEligible('codex', null, { created_by: 'ui', worker_of: 'x' }, 'codex'), false);
   assert.equal(crew.workspaceEligible('gemini', null, undefined), false, 'no prefs row: unknown provenance');
   assert.equal(crew.workspaceEligible('gemini', null, { created_by: null, worker_of: null }), false, 'no maker recorded');
   assert.equal(crew.workspaceEligible('gemini', null, { created_by: 'robot', worker_of: null }), false, 'another maker');
@@ -42,6 +46,8 @@ test('a Gemini chat gets google and asana; locked, worker, Claude and Codex chat
   const worker = chat('22222222-2222-4222-8222-222222222222', 'gemini', gemini);
   const claude = chat('33333333-3333-4333-8333-333333333333', 'claude');
   const codex = chat('44444444-4444-4444-8444-444444444444', 'codex');
+  const codexBoss = chat('99999999-9999-4999-8999-999999999999', 'codex');
+  atomicJson(statePath(config.dataDir, codexBoss), { provider: 'codex', boss: 'codex' });
   const fresh = '55555555-5555-4555-8555-555555555555'; // no provider state yet: a Claude chat
   const unknown = chat('77777777-7777-4777-8777-777777777777', 'gemini', undefined, null); // Gemini, but no prefs row
   const other = chat('88888888-8888-4888-8888-888888888888', 'gemini', undefined, 'robot');
@@ -58,6 +64,8 @@ test('a Gemini chat gets google and asana; locked, worker, Claude and Codex chat
     assert.deepEqual(crew.workspaceServers(worker, null), [], 'worker, any mode');
     assert.deepEqual(crew.workspaceServers(claude, 'bypassPermissions'), [], 'Claude chat');
     assert.deepEqual(crew.workspaceServers(codex, 'bypassPermissions'), [], 'Codex fallback');
+    assert.deepEqual(names(crew.workspaceServers(codexBoss, 'bypassPermissions')), ['google', 'asana'], 'a chat Codex runs');
+    assert.deepEqual(crew.workspaceServers(codexBoss, 'locked'), []);
     assert.deepEqual(crew.workspaceServers(fresh, null), [], 'no provider state');
     assert.deepEqual(crew.workspaceServers(unknown, null), [], 'no prefs row');
     assert.deepEqual(crew.workspaceServers(other, null), [], 'unknown maker');
@@ -126,13 +134,15 @@ test('a server whose args or command only become a workspace script once ${VAR} 
 
 test('the launch passes them only inside the Gemini branch, and the Gemini runner hands them to acpServers', () => {
   const engine = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'server', 'engine.ts'), 'utf8');
-  const at = engine.indexOf("readProviderState(config.dataDir, id).provider === 'gemini'\n");
+  const at = engine.indexOf("...(chatBoss === 'gemini'\n");
   assert.ok(at > 0, 'the Gemini branch is where it was');
   const branch = engine.slice(at);
   const geminiCfg = branch.slice(0, branch.indexOf(": {}) };\n}"));
   assert.match(engine, /const locked = launch\.mode === LOCKED;/);
   assert.match(geminiCfg, /workspace: crew\.workspaceServers\(id, launch\.mode\)/);
-  assert.equal(engine.match(/crew\.workspaceServers\(/g)?.length, 1, 'nowhere else');
+  // The Codex branch is the one other place, and what it may have is decided by the same function.
+  assert.match(engine.slice(engine.indexOf("...(chatBoss === 'codex' ? { codex:")), /workspace: crew\.workspaceServers\(id, launch\.mode\)/);
+  assert.equal(engine.match(/crew\.workspaceServers\(/g)?.length, 2, 'nowhere else');
   // A chat started on the locked phone: its own short list, spelled out, with no way in for anything else.
   const locked = geminiCfg.match(/gemini: locked \? (\{[^{}]*\})\s*: \{/)?.[1];
   assert.ok(locked, 'locked and unlocked are told apart first');

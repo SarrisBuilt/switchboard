@@ -10,8 +10,10 @@ import { execFile } from 'node:child_process';
 import { config } from './config.ts';
 import { loginEnv } from './env.ts';
 import { runTool } from './usage.ts';
+import { runIsolatedJudge } from './isolated-runner.ts';
+import { isRunnable } from './platform.ts';
 import { isHumanUser, type Item } from './transcript.ts';
-import { GEMINI_EFFORTS, GEMINI_MODELS } from './provider-state.ts';
+import { CODEX_DEFAULT_MODEL, GEMINI_EFFORTS, GEMINI_MODELS, isBoss, type Boss } from './provider-state.ts';
 import { OPEN } from '../web/src/called.ts';
 
 export const TIERS = ['haiku', 'sonnet', 'opus', 'fable'] as const;
@@ -22,7 +24,7 @@ export type Level = typeof LEVELS[number];
 export type Pick = { model: Tier; effort: Level; why: string; staffed?: boolean };
 
 const RUBRIC = path.join(import.meta.dirname, 'route-rubric.txt');
-// A bare judge: no tools, no MCP servers, no settings, hooks or memory, nothing saved.
+// A bare call: no tools, no MCP servers, no settings, hooks or memory, nothing saved (isolated-runner.ts has the judges' own).
 const LEAN = ['--tools', '', '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands', '--no-session-persistence'];
 const HAIKU_ROOM = 150_000; // Haiku's window is 200k tokens: a chat holding more cannot move to it
 
@@ -179,6 +181,18 @@ export function decideGemini(p: Pick | null, cur: { effort: string | null }, o: 
   return { model, effort, why: p.why };
 }
 
+// ---------- Chats Codex runs ----------
+/**
+ * The same for a chat Codex runs: its model stays as it is, so its prompt cache holds, and only the reasoning level follows the
+ * message, by the rules of decideGemini: low to xhigh. The top level (max) is never picked, only kept: by an approval, or when
+ * there is no rating.
+ */
+export function decideCodex(p: Pick | null, cur: { model: string; effort: string | null }, o: { text: string; defaultModel?: string }): { model: string; effort: Level; why: string } {
+  const d = decideGemini(p, { effort: cur.effort === 'max' ? 'xhigh' : cur.effort }, { text: o.text });
+  const kept = cur.effort === 'max' && (!p || isApproval(spoken(o.text)));
+  return { model: cur.model || o.defaultModel || CODEX_DEFAULT_MODEL, effort: kept ? 'max' : d.effort, why: kept && p ? 'approval, effort kept' : d.why };
+}
+
 // What fastLightVoice() takes for a small spoken command. It has to recognise every word of it (a light command: its shape,
 // LIGHT_ASKS): one it does not know sends the message to the judge, which costs a few seconds and nothing else.
 const WORK = /\b(?:work|clients?|cod(?:e|es|ing)|files?|e ?mails?|gmail|inbox|calendar|meetings?|schedules?|agenda|asana|crm|portal|ads?|campaigns?|google|meta|linkedin|audits?|buil[dt]\w*|fix\w*|scripts?|debug\w*|reviews?|servers?|vps|docs?|documents?|sheets?|spreadsheets?|slack|invoic\w*|expenses?|debts?|budgets?|plans?|planning|strateg\w*|research\w*|analy[sz]\w*|check my|find|search\w*|reports?|websites?|tasks?|remind\w*|texts?|messages?|notes?|apps?|buttons?|columns?|features?|pages?|options?)\b/;
@@ -242,7 +256,7 @@ const ASKS = [
 ].map((s) => new RegExp(`^(?:${s})$`));
 
 /**
- * A short spoken command for the house, or banter, picked at once with no judge (a Gemini chat only, http.ts route). Null:
+ * A short spoken command for the house, or banter, picked at once with no judge (a chat Gemini or Codex runs, http.ts route). Null:
  * anything else, so the judge reads it. A routine with a harmless name ("goodnight", "lock in") can be several steps, so none
  * is ever taken here.
  */
@@ -296,7 +310,48 @@ function run(model: string, effort: string | null, system: string, prompt: strin
     child.stdin?.end(prompt);
   }));
 }
-export const ask = (model: string, effort: string | null, system: string, prompt: string, ms: number) => run(model, effort, system, prompt, ms, ['--output-format', 'json']);
+
+// ---- Which tool runs a judge ----
+export type JudgeRoute = { provider: Boss; bin: string; model: string; effort: string | null };
+const BINS = (): Record<Boss, string> => ({ claude: config.claudeBin, gemini: config.geminiBin, codex: config.codexBin });
+/** What a judge runs on where its own model cannot: small and quick, as the job is. */
+const STAND_IN: Record<Exclude<Boss, 'claude'>, () => { model: string; effort: string }> = {
+  gemini: () => ({ model: 'gemini-4-neon', effort: 'low' }), codex: () => ({ model: config.codexModel || 'gpt-5.6-luna', effort: 'low' }),
+};
+/** Whose model this is, by its name; null when the name does not say. */
+const familyOf = (model: string): Boss | null => (/^gemini/i.test(model) ? 'gemini' : /^(?:gpt-|o[1-9]|codex)/i.test(model) ? 'codex' : /^(?:claude|fable|opus|sonnet|haiku)/i.test(model) ? 'claude' : null);
+/**
+ * Which tool runs a judge, on what. The first that says decides: SB_JUDGE_PROVIDER, the policy's own `provider`, the model's
+ * name, else Claude. One the owner or the policy named is used or nothing is (null): it is never switched in silence. Otherwise,
+ * where that tool is not installed, one that is stands in: the current boss's, else Claude, Codex or Gemini, in that order.
+ */
+export function resolveJudgeRoute(picked: { provider?: Boss | null; model: string; effort: Level | null },
+  opts: { explicitProvider?: string; activeBoss?: Boss; bins?: Record<Boss, string>; isRunnable?: (bin: string) => boolean } = {}): JudgeRoute | null {
+  const bins = opts.bins ?? BINS(), can = (b: Boss) => (opts.isRunnable ?? isRunnable)(bins[b]);
+  const forced = opts.explicitProvider ?? config.judgeProvider, named = isBoss(forced) ? forced : picked.provider ?? null;
+  const family = familyOf(picked.model), on = named ?? family ?? 'claude';
+  if (can(on)) {
+    // A provider that was forced on a policy written for another one's models gets a model of its own.
+    const foreign = family !== null && family !== on;
+    if (foreign && on === 'claude') return { provider: on, bin: bins[on], model: 'haiku', effort: picked.effort };
+    return { provider: on, bin: bins[on], ...(foreign && on !== 'claude' ? STAND_IN[on]() : { model: picked.model, effort: picked.effort }) };
+  }
+  if (named) { console.error(`judge: ${named} was asked for by name and ${bins[named] || 'its command'} cannot be run, so nothing is judged`); return null; }
+  const order = [opts.activeBoss, 'claude', 'codex', 'gemini'] as const;
+  const instead = order.find((b): b is Boss => !!b && b !== on && can(b));
+  if (!instead) { console.error(`judge: ${bins[on] || on} cannot be run, and no other tool is installed`); return null; }
+  return { provider: instead, bin: bins[instead], ...(instead === 'claude' ? { model: 'haiku', effort: 'low' } : STAND_IN[instead]()) };
+}
+
+/** Who runs new chats now, as http.ts keeps it: whose tool stands in first for a judge (resolveJudgeRoute). */
+let activeBoss: () => Boss = () => config.defaultBoss;
+export const followBoss = (now: () => Boss) => { activeBoss = now; };
+
+/** One question to a judge: tools off, one turn. What it printed is Claude's JSON envelope whoever ran it; null when there is no answer. */
+export async function ask(model: string, effort: string | null, system: string, prompt: string, ms: number, provider: Boss | null = null): Promise<string | null> {
+  const r = resolveJudgeRoute({ provider, model, effort: levelOf(effort) }, { activeBoss: activeBoss() });
+  return r && runIsolatedJudge({ ...r, system, prompt, timeoutMs: ms, env: await loginEnv(), dataDir: config.dataDir });
+}
 
 /** What a tiny Fable call said: the plan reading it reported, whether it answered, and if not why. */
 export type Probe = { rate: any | null; ok: boolean; error: string | null; at: number; noted?: boolean };
@@ -385,15 +440,16 @@ export function returnToPin(pin: Pin, cur: { model: string; effort: string | nul
   return [...(cur.effort !== effort ? [{ what: 'effort' as const, value: effort }] : []), { what: 'model' as const, value: pin!.model! }];
 }
 
-const policySeen = new Map<string, { model: string; effort: Level | null; at: number }>();
-/** The model and effort a policy command prints (SB_ROUTER_CMD, SB_PROGRESS_CMD), asked again at most once a minute. */
-export async function policyModel(cmd: string[]) {
+export type Policy = { provider: Boss | null; model: string; effort: Level | null; at: number };
+const policySeen = new Map<string, Policy>();
+/** The model and effort a policy command prints (SB_ROUTER_CMD, SB_PROGRESS_CMD), and whose tool runs it when it says (`provider`), asked again at most once a minute. */
+export async function policyModel(cmd: string[]): Promise<Policy> {
   const key = cmd.join(' ');
   const seen = policySeen.get(key);
   if (seen && Date.now() - seen.at < 60_000) return seen;
   const r = JSON.parse(await runTool(cmd, 15_000));
   if (typeof r?.model !== 'string' || !r.model) throw new Error('no model');
-  const got = { model: r.model, effort: levelOf(r.effort), at: Date.now() };
+  const got = { provider: isBoss(r.provider) ? r.provider : null, model: r.model, effort: levelOf(r.effort), at: Date.now() };
   policySeen.set(key, got);
   return got;
 }
@@ -402,7 +458,7 @@ export async function policyModel(cmd: string[]) {
 export async function judge(prompt: string): Promise<Pick | null> {
   try {
     const j = await policyModel(config.routerCmd);
-    const out = await ask(j.model, j.effort, fs.readFileSync(RUBRIC, 'utf8'), prompt, 45_000);
+    const out = await ask(j.model, j.effort, fs.readFileSync(RUBRIC, 'utf8'), prompt, 45_000, j.provider);
     return out ? parsePick(out) : null;
   } catch (e) {
     console.error(`auto-pick: ${(e as Error).message}`);

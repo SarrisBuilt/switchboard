@@ -9,7 +9,7 @@ import path from 'node:path';
 
 // No voice is built in: a test brings its own, as an owner would (server/config.ts).
 const TAG = '[calm, even tone]';
-Object.assign(process.env, { SB_CLAUDE_VOICE_ID: 'voiceClaude01', SB_GEMINI_VOICE_ID: 'voiceGemini01', SB_CLAUDE_NAME: '', SB_GEMINI_NAME: '', SB_CLAUDE_HEARD: '', SB_GEMINI_HEARD: '',
+Object.assign(process.env, { SB_CLAUDE_VOICE_ID: 'voiceClaude01', SB_GEMINI_VOICE_ID: 'voiceGemini01', SB_CODEX_VOICE_ID: 'voiceCodex01', SB_CODEX_NAME: '', SB_CODEX_HEARD: '', SB_CLAUDE_NAME: '', SB_GEMINI_NAME: '', SB_CLAUDE_HEARD: '', SB_GEMINI_HEARD: '',
   SB_VOICES: JSON.stringify([{ id: 'voiceGemini01', name: 'Second', note: 'deep', model: 'eleven_v3_conversational', tag: TAG, settings: { similarity_boost: 1, style: 0.3, speed: 0.9 } }, { id: 'voicePlain01', name: 'Plain', note: 'steady' }]) });
 const { speakable, voiceOf, queue, take, stripFillers, tagged, speechBody, spokenPlan, GEMINI_VOICE, DEFAULT_VOICE, VOICES, REST } = await import('../server/voice.ts');
 
@@ -107,7 +107,7 @@ test('the style tag leads every pair of sentences', () => {
 test('each boss has the voice the settings give it, and a voice is read with its own model, tag and settings', () => {
   assert.equal(GEMINI_VOICE, 'voiceGemini01');
   assert.equal(DEFAULT_VOICE, 'voiceClaude01');
-  assert.deepEqual(VOICES.map((v) => v.id), ['voiceClaude01', 'voiceGemini01', 'voicePlain01'], 'each once, the bosses first');
+  assert.deepEqual(VOICES.map((v) => v.id), ['voiceClaude01', 'voiceGemini01', 'voiceCodex01', 'voicePlain01'], 'each once, the bosses first');
   assert.equal(voiceOf(GEMINI_VOICE), GEMINI_VOICE, 'offered, so it never falls back to the default voice');
   assert.deepEqual(speechBody('One. Two! Three?', GEMINI_VOICE), {
     text: `${TAG} One. Two! ${TAG} Three?`,
@@ -125,7 +125,7 @@ test('a plain voice sends only the text and the model, and an unknown one falls 
 });
 
 test('with no voice id set there is no voice, and nothing breaks', () => {
-  const env = { ...process.env, SB_CLAUDE_VOICE_ID: '', SB_GEMINI_VOICE_ID: '', SB_VOICES: '' };
+  const env = { ...process.env, SB_CLAUDE_VOICE_ID: '', SB_GEMINI_VOICE_ID: '', SB_CODEX_VOICE_ID: '', SB_VOICES: '' };
   const code = `const v = await import(${JSON.stringify(new URL('../server/voice.ts', import.meta.url).href)}); console.log(JSON.stringify([v.VOICES.length, v.DEFAULT_VOICE, v.GEMINI_VOICE, v.available(), v.spokenPlan('hello', null, 'gemini')]));`;
   const out = execFileSync(process.execPath, ['--input-type=module', '-e', code], { env, encoding: 'utf8' });
   assert.deepEqual(JSON.parse(out), [0, '', '', false, [{ boss: null, who: 'gemini', text: 'hello', here: false }]]);
@@ -134,7 +134,7 @@ test('with no voice id set there is no voice, and nothing breaks', () => {
 // ---------- called by name ----------
 import { called, elsewhere, fullNameOf, nameOf, parts, setNames, withoutCall } from '../web/src/called.ts';
 const { bossFor, canPickBoss } = await import('../server/launch.ts');
-import { bossName, voiceList } from '../server/names.ts';
+import { bossName, bossSetting, voiceList } from '../server/names.ts';
 
 test('a spoken message is for the boss it names first, and for nobody when it names none', () => {
   for (const t of ['Gemini, what is on my calendar?', 'hey Gemini play some music', 'Okay, Jemini. Next page.', 'gemini', 'Yo, Gemini, change my lights', 'Okay, so Gemini, what is next?']) assert.equal(called(t), 'gemini', t);
@@ -156,7 +156,10 @@ test('the master switch decides a new chat, except for a spoken message that nam
   assert.equal(bossFor('claude', 'default', true, 'gemini'), 'gemini');
   assert.equal(bossFor('gemini', 'default', true, 'claude'), 'claude');
   assert.equal(bossFor('claude', 'default', false, 'gemini'), 'claude'); // typed, not spoken: the switch stands
-  assert.equal(bossFor('claude', 'default', true, 'codex'), 'claude');
+  assert.equal(bossFor('claude', 'default', true, 'codex'), 'codex');
+  assert.equal(bossFor('codex', 'default', false, undefined), 'codex');
+  assert.equal(bossFor('codex', 'default', true, 'gemini'), 'gemini');
+  assert.equal(bossFor('claude', 'default', true, 'astra'), 'claude', 'no such boss: the switch stands');
 });
 
 test('a chat started on the locked phone follows the switch, or the boss named out loud', () => {
@@ -165,7 +168,8 @@ test('a chat started on the locked phone follows the switch, or the boss named o
     assert.equal(bossFor(master, 'locked', false, undefined), master, 'typed');
     assert.equal(bossFor(master, 'locked', true, 'claude'), 'claude');
     assert.equal(bossFor(master, 'locked', true, 'gemini'), 'gemini');
-    assert.equal(bossFor(master, 'locked', true, 'codex'), master);
+    assert.equal(bossFor(master, 'locked', true, 'codex'), 'codex', 'who is meant; that Codex may not answer there is held apart (http.ts)');
+    assert.equal(bossFor(master, 'locked', true, 'astra'), master);
     for (const asked of ['claude', 'gemini']) {
       assert.equal(bossFor(master, 'locked', false, asked), master, 'typed: a name in the request changes nothing');
       assert.equal(bossFor(master, 'locked', false, asked, true), master, 'a task\'s say never reaches a locked chat');
@@ -183,24 +187,24 @@ test('a task opened from this computer may name its boss; nothing else typed may
   assert.equal(bossFor('claude', 'default', false, 'gemini', allow('public', 'task:42')), 'claude');
   assert.equal(bossFor('gemini', 'default', false, 'claude', allow('tailnet', 'task:42')), 'gemini');
   for (const ctx of [undefined, 'client:1', 'task:abc']) assert.equal(bossFor('claude', 'default', false, 'gemini', allow('local', ctx)), 'claude', String(ctx));
-  assert.equal(bossFor('claude', 'default', false, 'codex', true), 'claude');
-  assert.equal(bossFor('gemini', 'default', false, 'codex', true), 'gemini');
+  assert.equal(bossFor('claude', 'default', false, 'codex', true), 'codex');
+  assert.equal(bossFor('claude', 'default', false, 'astra', true), 'claude');
+  assert.equal(bossFor('gemini', 'default', false, 'astra', true), 'gemini');
   assert.equal(bossFor('claude', 'default', false, undefined, true), 'claude', 'allowed but not asked: the switch stands');
   assert.equal(bossFor('gemini', 'default', false, 'claude'), 'gemini', 'typed, allow omitted');
   assert.equal(bossFor('gemini', 'default', false, 'claude', false), 'gemini', 'typed, allow false');
 });
 
 test('who runs a new chat, first come first: spoken, a task, a name typed first, the switch', () => {
-  const both = ['claude', 'gemini'] as const;
-  for (const master of both) for (const named of both) {
-    const other = named === 'claude' ? 'gemini' : 'claude';
+  const all = ['claude', 'gemini', 'codex'] as const;
+  for (const master of all) for (const named of all) for (const other of all.filter((b) => b !== named)) {
     for (const mode of ['default', 'locked']) {
       assert.equal(bossFor(master, mode, false, undefined, false, named), named, `typed, ${mode}: the name decides`);
       assert.equal(bossFor(master, mode, false, other, false, named), named, `typed, ${mode}: over what the request asks for`);
       assert.equal(bossFor(master, mode, false, other, false, null), master, `typed, ${mode}, no name: the request alone changes nothing`);
       assert.equal(bossFor(master, mode, true, other, false, named), other, `spoken, ${mode}: the page has worked out who`);
       assert.equal(bossFor(master, mode, true, undefined, false, named), master, `spoken, ${mode}: nobody asked for`);
-      assert.equal(bossFor(master, mode, true, 'codex', false, named), master, `spoken, ${mode}: no such boss`);
+      assert.equal(bossFor(master, mode, true, 'astra', false, named), master, `spoken, ${mode}: no such boss`);
     }
     assert.equal(bossFor(master, 'default', false, other, true, named), other, 'the task\'s own say');
     assert.equal(bossFor(master, 'default', false, undefined, true, named), master, 'the task asked for nobody');
@@ -226,6 +230,39 @@ test('one breath that calls both gives each his own part, and talk that only men
   for (const t of ['Claude, tell me what Gemini said', 'Claude, compare yourself and Gemini.', 'Claude, do the lights and Claude, do the heater', 'I talked to Claude and Gemini, and they agreed',
     'Claude, lights off. And Gemini.', 'Claude, ask Gemini and Gemini will tell you', 'Change the lights and Gemini, you change the heater', 'Gemini, is Claude\'s answer right?', 'what time is it']) {
     assert.deepEqual(parts(t), [{ boss: called(t), text: t }], t);
+  }
+});
+
+test('Codex is called like the other two, also as it is often heard, and an ordinary word is not a call', () => {
+  for (const t of ['Codex, run the tests', 'hey codex what is left', 'Code X, go on', 'Codec, stop', 'ok Codex']) assert.equal(called(t), 'codex', t);
+  for (const t of ['Code this for me', 'Code X is a platform', 'Codec support is missing', 'Codecs are fun', "Codex's answer", 'Codex-based plan', 'Ask Codex about it', 'So code it']) assert.equal(called(t), null, t);
+  const split = (t: string) => parts(t).map((p) => `${p.boss}: ${p.text}`);
+  assert.deepEqual(split('Codex, fix the build, and Claude, you check the calendar'), ['codex: Codex, fix the build', 'claude: Claude, you check the calendar']);
+  assert.deepEqual(split('Gemini, take notes. Codex, run the tests. And Claude, please draft the mail'), ['gemini: Gemini, take notes', 'codex: Codex, run the tests', 'claude: Claude, please draft the mail'], 'all three, in the order they are called');
+  assert.deepEqual(split('Claude, Gemini and Codex, what time is it?'), ['claude: Claude, what time is it?', 'gemini: Gemini, what time is it?', 'codex: Codex, what time is it?']);
+  for (const t of ['Claude, compare Gemini and Codex', 'Codex, lights off. And Gemini.', 'Claude, fix it, and Gemini, you check it, and Codex.']) assert.deepEqual(parts(t), [{ boss: called(t), text: t }], t);
+  assert.equal(withoutCall('hey codex stop'), 'stop');
+  try {
+    setNames('Ada', 'Max', { codex: 'dexter' }, 'Dex');
+    assert.deepEqual([called('Dex, go'), called('Dexter, go'), called('Codex, go'), nameOf('codex'), fullNameOf('codex')], ['codex', 'codex', null, 'Dex', 'Dex (Codex)']);
+    setNames('Ada', 'Max'); // as callers from before there were three do
+    assert.deepEqual([called('Codex, go'), nameOf('codex')], ['codex', 'Codex']);
+  } finally { setNames('Claude', 'Gemini'); }
+  assert.deepEqual(spokenPlan('Codex, fix it', 'claude', 'gemini'), [{ boss: 'codex', who: 'codex', text: 'Codex, fix it', here: false, voice: 'voiceCodex01' }]);
+  assert.deepEqual(spokenPlan('what time is it', 'codex', 'gemini'), [{ boss: null, who: 'codex', text: 'what time is it', here: true, voice: 'voiceCodex01' }]);
+});
+
+test('the settings that name a boss are checked', () => {
+  assert.equal(bossSetting('SB_DEFAULT_BOSS', undefined, 'claude'), 'claude');
+  assert.equal(bossSetting('SB_JUDGE_PROVIDER', ' ', ''), '');
+  assert.equal(bossSetting('SB_DEFAULT_BOSS', ' Codex ', 'claude'), 'codex');
+  assert.throws(() => bossSetting('SB_DEFAULT_BOSS', 'astra', 'claude'), /SB_DEFAULT_BOSS must be claude, gemini or codex, not "astra"/);
+  const load = (env: Record<string, string>) => execFileSync(process.execPath, ['--input-type=module', '-e', `const { config: c } = await import(${JSON.stringify(new URL('../server/config.ts', import.meta.url).href)}); console.log(JSON.stringify([c.codexName, c.defaultBoss, c.judgeProvider, c.codexRules]));`],
+    { env: { ...process.env, SB_NO_DOTENV: '1', HOME: '/h', SB_CLAUDE_NAME: '', SB_GEMINI_NAME: '', SB_CODEX_NAME: '', SB_CODEX_RULES: '', ...env }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  assert.deepEqual(JSON.parse(load({})), ['Codex', 'claude', '', '/h/.config/switchboard/codex-rules.md']);
+  assert.deepEqual(JSON.parse(load({ SB_CODEX_NAME: 'Dex', SB_DEFAULT_BOSS: 'codex', SB_JUDGE_PROVIDER: 'gemini', SB_CODEX_RULES: '/r.md' })), ['Dex', 'codex', 'gemini', '/r.md']);
+  for (const [env, why] of [[{ SB_CLAUDE_NAME: 'codex' }, /must differ/], [{ SB_CODEX_NAME: 'GEMINI' }, /must differ/], [{ SB_DEFAULT_BOSS: 'nobody' }, /SB_DEFAULT_BOSS must be/], [{ SB_JUDGE_PROVIDER: 'openai' }, /SB_JUDGE_PROVIDER must be/], [{ SB_CODEX_NAME: '<b>' }, /Not a usable boss name/]] as const) {
+    assert.throws(() => load(env as Record<string, string>), (e: any) => why.test(e.stderr), JSON.stringify(env));
   }
 });
 

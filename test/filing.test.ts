@@ -10,7 +10,7 @@ import path from 'node:path';
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-filing-'));
 process.env.SB_DATA = dir;
 process.env.SB_FILING_SKIP = 'Alerts';
-const { chatOf, promptFor, parseDecision, due, place, fileable, vague, sweep } = await import('../server/filing.ts');
+const { chatOf, promptFor, parseDecision, due, place, fileable, vague, sweep, bossOf } = await import('../server/filing.ts');
 const { prefs, groups, undo, mutate, meta, voiceGroup, voiceGroupId, voiceGroupIdsFor } = await import('../server/db.ts');
 const { EventEmitter } = await import('node:events');
 after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -253,4 +253,25 @@ test('Switchboard\'s own messages are not read as the owner\'s, and a worker cha
   assert.ok(promptFor(c, []).includes('OWNER (message 1): one'));
   assert.equal(due({ ...base, workerOf: 'boss' }, undefined, undefined, o), false);
   assert.equal(due({ ...base, workerOf: null }, undefined, undefined, o), true);
+});
+
+test("a chat Codex runs goes with Codex's own; one it only stands in on is filed as the Claude chat it is", async () => {
+  assert.deepEqual([bossOf('codex'), bossOf('codex', 'claude'), bossOf('codex', 'codex'), bossOf('gemini'), bossOf(undefined), bossOf('claude', 'claude')], ['claude', 'claude', 'codex', 'gemini', 'claude', 'claude']);
+  for (const b of ['claude', 'gemini', 'codex'] as const) voiceGroup(b);
+  const names = (...a: Parameters<typeof fileable>) => fileable(...a).filter((g) => /^Chatting with/.test(g.name)).map((g) => g.name);
+  assert.deepEqual([names('codex', 'codex'), names('codex', 'claude'), names('codex'), names('gemini', 'gemini')], [['Chatting with Codex'], ['Chatting with Claude'], ['Chatting with Claude'], ['Chatting with Gemini']]);
+  assert.equal(names().length, 3, 'said of nobody: every one');
+  prefs.set('codex-place', { created_by: 'ui' });
+  assert.equal(place('codex-place', prefs.get('codex-place'), { group: 'Chatting with Claude', title: null }, 't', 'codex', 'codex').outcome, 'failed');
+  assert.equal(place('codex-place', prefs.get('codex-place'), { group: 'Chatting with Codex', title: null }, 't', 'codex', 'codex').outcome, 'filed');
+  assert.ok(vague('Voice session with Codex') && vague('Chatting with Codex') && !vague('Codex setup notes'));
+
+  // The filer's own round reads who the boss is from the chat, and makes its group again when it is gone.
+  for (const id of voiceGroupIdsFor('codex')) groups.update(id, { deleted: 1 });
+  meta.set('filingFrom', '0');
+  const at = Date.now(), chat = (id: string, boss: 'claude' | 'codex') => ({ id, title: 'Voice session with Codex', claudeTitle: '', firstPrompt: 'Lights off', context: null, provider: 'codex' as const, boss, ...base, firstAt: at - 60_000, lastAsstAt: at - 1000, lastAt: at });
+  const views = [chat('codex-own', 'codex'), chat('codex-stand-in', 'claude')], offered: string[][] = [];
+  const catalog = Object.assign(new EventEmitter(), { ids: () => views.map((v) => v.id), view: (x: string) => views.find((v) => v.id === x) ?? null, touch() {}, snapshot: async () => ({ list: [user('Lights off'), reply('Done.')] }) });
+  for (const v of views) await sweep(catalog as any, [v.id], async (_p, allowed) => { offered.push(allowed.filter((n) => /^Chatting with/.test(n))); return { group: 'none', title: null, model: 'fake' }; });
+  assert.deepEqual(offered, [['Chatting with Codex'], ['Chatting with Claude']]);
 });

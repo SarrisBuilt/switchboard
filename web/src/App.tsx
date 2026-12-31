@@ -44,7 +44,7 @@ export function App() {
   if (!everConnected) return <div className="flex h-full items-center justify-center text-mute">Connecting…</div>;
   return (
     <div className="flex h-full flex-col">
-    <div className="ambient" aria-hidden="true"><i className="m-neutral" /><i className="m-gemini" /><i className="m-claude" /></div>
+    <div className="ambient" aria-hidden="true"><i className="m-neutral" /><i className="m-gemini" /><i className="m-claude" /><i className="m-codex" /></div>
     <UpdateBar />
     <LockBar />
     <div className="flex min-h-0 flex-1 md:gap-3 md:p-3">
@@ -79,7 +79,7 @@ function LockBar() {
   return (
     <div className="safe-t border-b border-line bg-panel">
       <div className="flex items-center justify-between gap-3 px-4 py-2 text-sm text-mute">
-        {locked ? <span className="min-w-0">Phone locked: talking, and only the tools set up for a locked phone. Say {nameOf('claude')} or {nameOf('gemini')}, or hold the power button to talk. Unlock for everything else{passcode ? ', or say “unlock” and your passcode' : ''}.</span> : <VoiceLeft until={until!} />}
+        {locked ? <span className="min-w-0">Phone locked: talking, and only the tools set up for a locked phone. Say {nameOf('claude')} or {nameOf('gemini')}, or hold the power button to talk. {nameOf('codex')} cannot answer a locked phone. Unlock for everything else{passcode ? ', or say “unlock” and your passcode' : ''}.</span> : <VoiceLeft until={until!} />}
         {locked ? inPhoneApp && <button onClick={() => requestDeviceUnlock()} className={LOCK_BUTTON}>Unlock phone</button>
           : <button onClick={() => void voiceLock()} className={LOCK_BUTTON}>Lock now</button>}
       </div>

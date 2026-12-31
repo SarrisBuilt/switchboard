@@ -6,7 +6,7 @@ import { useStore, dismiss, undo, toast, type Session, type Group } from './stor
 import { shouldShutOnLock } from './lock-guard';
 import type { Word } from './status';
 import type { CrewFlag } from './drawer';
-import { nameOf, type Boss } from './called';
+import { BOSSES, chatBoss, nameOf, type Boss } from './called';
 
 const PATHS: Record<string, string> = {
   plus: 'M12 5v14M5 12h14',
@@ -69,11 +69,11 @@ export function Emblem({ size, className = '', ...mark }: { size: number; live?:
 const HUES = [255, 300, 350, 50, 205, 125, 90, 20];
 /** A group's colour, for .gtag. It follows the group (`n`: its place among all groups ever made), never its place in the list. */
 export const hueOf = (g: Group) => ({ '--h': agentOf(g) ? AGENT[agentOf(g)!] : HUES[g.n % HUES.length] }) as CSSProperties;
-/** The two voice groups wear their boss's colour and initial: orange for Claude, blue for Gemini. */
-const AGENT: Record<Boss, number> = { claude: 45, gemini: 260 };
-const agentOf = (g: Group): Boss | undefined => (['claude', 'gemini'] as const).find((b) => g.name.trim().toLowerCase() === `chatting with ${nameOf(b)}`.toLowerCase());
-/** Who runs a chat. A list row sets it as data-boss, so its badge, dot and highlight take that colour. */
-export const bossOf = (s: Session) => (s.provider === 'gemini' ? 'gemini' : 'claude');
+/** The bosses' voice groups wear their boss's colour and initial: orange for Claude, blue for Gemini, green for Codex. */
+const AGENT: Record<Boss, number> = { claude: 45, gemini: 260, codex: 165 };
+const agentOf = (g: Group): Boss | undefined => BOSSES.find((b) => g.name.trim().toLowerCase() === `chatting with ${nameOf(b)}`.toLowerCase());
+/** Who runs a chat; one Codex only stands in on, a Claude limit being used up, is still Claude's. A list row sets it as data-boss, so its badge, dot and highlight take that colour. */
+export const bossOf = (s: Session): Boss => chatBoss(s);
 export function BossTag({ s }: { s: Session }) {
   const name = nameOf(bossOf(s));
   return (

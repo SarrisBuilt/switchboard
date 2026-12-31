@@ -36,7 +36,7 @@ const { Effects } = await import('../server/effects.ts');
 const { Catalog } = await import('../server/catalog.ts');
 const { Ownership } = await import('../server/ownership.ts');
 const { config } = await import('../server/config.ts');
-const { renderGeminiRules, checkGeminiRules, writeGeminiRules, rulesHealthItem, rulesMonitor, defaultRulesSources } = await import('../server/gemini-rules.ts');
+const { renderGeminiRules, checkGeminiRules, writeGeminiRules, rulesHealthItem, rulesMonitor, defaultRulesSources, renderCodexRules } = await import('../server/gemini-rules.ts');
 const auth = await import('../server/auth.ts');
 const crew = await import('../server/crew.ts');
 
@@ -71,6 +71,7 @@ const names = (tools: Tool[]) => tools.map((t) => t.name).sort();
 const boss = (name: string) => bossTools.find((t) => t.name === name)!;
 const ALL_TOOLS = [...names(bossTools), ...names(councilTools)];
 const bossMd = text('gemini/boss.md'), toolsMd = text('gemini/tools.md');
+const codexBossMd = text('codex/boss.md'), codexToolsMd = text('codex/tools.md');
 /** One `## ` section of a sheet, from its heading to the next one. */
 const section = (md: string, heading: string) => { const s = md.split(/^(?=## )/m).find((x) => x.startsWith(heading)); assert.ok(s, `${heading} is there`); return s; };
 /** Every name a text gives a tool: what stands in backticks, and any bare word_with_underscores. */
@@ -85,8 +86,11 @@ assert.ok(seatNote, 'the council\'s seat note is where it was');
 // grow past its limit gets a new one on purpose: each of these is paid for in every chat that carries it.
 const beat = { every: 30, prompt: '', until: Date.UTC(2026, 11, 22, 23, 59), next: 0 };
 const SURFACES: Record<string, [text: string, max: number]> = {
-  'gemini/boss.md': [bossMd, 3100],
-  'gemini/tools.md': [toolsMd, 5750],
+  // Raised on purpose on the day a boss could work with no other provider installed: each sheet now says how.
+  'gemini/boss.md': [bossMd, 3900],
+  'gemini/tools.md': [toolsMd, 7300],
+  'codex/boss.md': [codexBossMd, 3000],
+  'codex/tools.md': [codexToolsMd, 4800],
   'boss tools': [JSON.stringify(bossTools), 3300],
   'council tools': [JSON.stringify(councilTools), 1850],
   SEAT_NOTE: [seatNote, 750],
@@ -137,8 +141,8 @@ test('the limits a boss tool states are the ones the hub holds', () => {
 
 // ---------- the sheet and the tools ----------
 test('the sheet names every crew and council tool, and none that does not exist', () => {
-  // The other names these two sections may use: the servers themselves, and tools of the claude and codex servers.
-  assert.deepEqual(namesIn(section(toolsMd, '## Your crew tools')).filter((n) => !['crew', 'claude_run', 'codex_review'].includes(n)), names(bossTools));
+  // The other names these two sections may use: the servers themselves, and tools of the claude and codex servers, and what list_setups says of Claude.
+  assert.deepEqual(namesIn(section(toolsMd, '## Your crew tools')).filter((n) => !['crew', 'claude_run', 'codex_review', 'claude_available'].includes(n)), names(bossTools));
   assert.deepEqual(names(councilTools), ['convene', 'council_result']);
   assert.deepEqual(namesIn(section(toolsMd, '## The council')).filter((n) => n !== 'council'), names(councilTools));
 });
@@ -189,6 +193,28 @@ test('without Codex, the sheet a Gemini chat gets sends reviews to a fresh, read
     /look at `list_setups` first: only when it shows the worker's model is Opus, start a new worker/, /never review on another model instead: tell the owner in one line that the Opus review fallback is unavailable/,
     /Apart from the Codex-unavailable Opus review fallback above, it is the one place Claude gives analysis here\./,
     /Never use the coder's session or worker chat for a review\./, /\(or a fresh, read-only Claude Opus review pass when Codex is not installed or unavailable\)/]) assert.match(whole, say);
+});
+
+test('without Claude, and with neither, the Gemini sheet says who writes the code and who checks it', () => {
+  const { text: whole } = renderGeminiRules({ claudeMd: path.join(dir, 'no-CLAUDE.md') });
+  for (const say of [/When Claude is not installed or unavailable but Codex is there, Gemini writes the code itself or with its own subagents\. Astra still checks plans/,
+    /When neither Claude nor Codex is there, Gemini does not stop for want of a Claude worker/, /orchestrator, strategist, specialists, triage, verifier, reporter/, /It never grades its own work in the chat that wrote it/,
+    /separate, fresh, read-only Gemini pass \(Neon at its highest thinking level, `xhigh`\) that shares no history with this chat, changes nothing and returns findings only/]) assert.match(whole, say);
+  assert.ok(whole.includes(`node ${root}/scripts/fresh-review.mjs --provider gemini --kind <plan|code|fact> --cwd <folder>`), 'the command can be run as it stands');
+  assert.doesNotMatch(whole, /<switchboard>/);
+});
+
+test('the Codex sheet is the Claude one with the two trading places, and holds with Codex alone', () => {
+  for (const say of [/you are Codex, and you are the boss of this chat/, /Claude and Codex trade places/, /- Codex is the boss\. It orchestrates, .*has the final say\./, /- Claude is counsel and hands\./,
+    /It never orchestrates, writes the final text a person reads, makes live changes or decides what ships\./, /it gets one rebuttal\. Then Codex rules on the evidence and says in one line what it set aside/,
+    /When Claude is not installed or cannot be reached, Codex runs the whole hierarchy on its own subagents: orchestrator, strategist, specialists, triage, verifier, reporter/,
+    /never skips an independent review and never grades its own work in the chat that wrote it/, /fresh, read-only Codex pass \(Astra at its highest effort\)/, /three seats, Claude Fable, OpenAI Astra and Gemini Neon/]) assert.match(codexBossMd, say);
+  for (const say of [/`claude_second_opinion` for a plan check/, /`claude_run` \(with `claude_result` for a long job\) for the thinking stages/, /`claude_review` on every piece of code/, /`~\/\.claude\/skills\/`/, /`~\/\.claude\/projects\/<folder>\/memory\/`/, /the `google` and `asana` tool servers/]) assert.match(codexToolsMd, say);
+  assert.deepEqual(namesIn(section(codexToolsMd, '## The council')).filter((n) => n !== 'council'), names(councilTools));
+  for (const t of names(bossTools)) assert.doesNotMatch(codexBossMd + codexToolsMd, new RegExp(`\\b${t}\\b`), `a Codex chat has no ${t}`);
+  const { text: whole } = renderCodexRules({ claudeMd: path.join(dir, 'no-CLAUDE.md') });
+  assert.ok(whole.includes(`node ${root}/scripts/fresh-review.mjs --provider codex --kind <plan|code|fact> --cwd <folder>`));
+  assert.doesNotMatch(whole, /<switchboard>/);
 });
 
 test('start_worker says what a worker really has', () => {

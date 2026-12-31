@@ -5,7 +5,13 @@ import crypto from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { Conversation, ORIGIN_KINDS, originIds, type MessageOrigin, type OriginKind, type OriginLookup } from './transcript.ts';
 
+/** Who runs a chat, for good. Not always its provider: a Claude chat that Codex answers while a Claude limit is used up is still Claude's. */
+export type Boss = 'claude' | 'gemini' | 'codex';
+export const BOSSES = ['claude', 'gemini', 'codex'] as const;
+export const isBoss = (v: unknown): v is Boss => (BOSSES as readonly unknown[]).includes(v);
+
 export type ProviderState = {
+  boss?: Boss; // set for a chat made under Codex; absent in every file from before Codex could be the boss (sessionBoss)
   provider: 'claude' | 'codex' | 'gemini'; threadId?: string; retryAt?: number; sourceOffset?: number;
   hadCodex?: boolean; pending?: any[]; active?: string; handoff?: boolean; model?: string;
   locked?: boolean; // the app folder threadId lives in: the locked phone's or the normal one (provider.ts startGemini). Unset = from before it was kept
@@ -18,6 +24,10 @@ export function readProviderState(dataDir: string, id: string): ProviderState {
   try { return JSON.parse(fs.readFileSync(statePath(dataDir, id), 'utf8')); }
   catch (e: any) { if (e.code === 'ENOENT') return { provider: 'claude' }; throw e; }
 }
+/** The boss of a chat by its record. One on Codex that names none is a Claude chat Codex stands in for. */
+export const sessionBoss = (st: Pick<ProviderState, 'provider' | 'boss'>): Boss => (isBoss(st.boss) ? st.boss : st.provider === 'gemini' ? 'gemini' : 'claude');
+/** Does Codex only stand in for Claude here, until its limit resets? Never true of a chat Codex runs as its boss. */
+export const isCodexFallback = (st: Pick<ProviderState, 'provider' | 'boss'>): boolean => st.provider === 'codex' && sessionBoss(st) === 'claude';
 export function atomicJson(file: string, value: unknown) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.${process.pid}.tmp`;
@@ -207,3 +217,12 @@ export function geminiId(model: string | null | undefined, effort: string | null
   const near = [...GEMINI_EFFORTS].reverse().sort((a, b) => Math.abs(GEMINI_EFFORTS.indexOf(a) - at) - Math.abs(GEMINI_EFFORTS.indexOf(b) - at)).find((l) => ids.includes(`${base}-${l}`));
   return near ? `${base}-${near}` : ids.includes(base) ? base : def;
 }
+
+// Codex chats: the models a ChatGPT sign-in offers and the reasoning levels they take. A model not listed here is passed on as
+// it is, with every level offered: Codex itself refuses what it does not know.
+export const CODEX_MODELS = ['gpt-6-astra', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.5'] as const;
+export const CODEX_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export const CODEX_DEFAULT_MODEL = 'gpt-6-astra';
+export const codexModelEfforts = (model: string): string[] => CODEX_EFFORTS.filter((e) => e !== 'max' || model !== 'gpt-5.5');
+/** A Codex model name as a chat may store it: a safe word that is not one of Claude's or Gemini's; anything else is null. */
+export const codexModel = (v: unknown): string | null => (typeof v === 'string' && /^[A-Za-z0-9][\w.-]{0,79}$/.test(v) && !/^(?:auto|default|best|opusplan|claude|gemini|fable|opus|sonnet|haiku|neon|carbon|helium|hydrogen)/i.test(v) ? v : null);

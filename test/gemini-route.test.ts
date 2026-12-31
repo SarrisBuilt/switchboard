@@ -9,6 +9,7 @@ import path from 'node:path';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { WebSocket } from 'ws';
+import { judgeHead } from './provider-fixtures.ts';
 
 const port = await new Promise<number>((done) => { const s = net.createServer().listen(0, '127.0.0.1', () => { const p = (s.address() as net.AddressInfo).port; s.close(() => done(p)); }); });
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-groute-'));
@@ -19,9 +20,9 @@ fs.mkdirSync(path.join(dir, 'bin'));
 script('bin/systemd-run', `const a = process.argv.slice(2); const i = a.findIndex((x) => !x.startsWith('--'));
 require('node:child_process').spawn(a[i], a.slice(i + 1), { detached: true, stdio: 'ignore' }).unref();`);
 // The judge: "RATE model/effort" in the message is its answer, and no such words is one it cannot give.
-const claude = script('claude.cjs', `const fs = require('node:fs'); const s = fs.readFileSync(0, 'utf8'); const said = s.slice(s.indexOf('MESSAGE TO ROUTE:'));
+const claude = script('claude.cjs', `${judgeHead}const fs = require('node:fs'); const s = fs.readFileSync(0, 'utf8'); const said = s.slice(s.indexOf('MESSAGE TO ROUTE:'));
 fs.appendFileSync(${JSON.stringify(JUDGED)}, JSON.stringify(said) + '\\n'); const m = said.match(/RATE (\\w+)\\/(\\w+)/);
-console.log(JSON.stringify({ type: 'result', is_error: !m, result: m ? JSON.stringify({ model: m[1], effort: m[2], why: 'rated' }) : 'no' }));`);
+answer(m ? JSON.stringify({ model: m[1], effort: m[2], why: 'rated' }) : 'no', !m);`);
 const agy = script('agy.cjs', `const fs = require('node:fs'); const out = (e) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...e }) + '\\n');
 require('node:readline').createInterface({ input: process.stdin }).on('line', (l) => { const e = JSON.parse(l);
   fs.appendFileSync(${JSON.stringify(RPC)}, JSON.stringify({ pid: process.pid, method: e.method, model: e.params?.modelId, said: e.params?.prompt?.at(-1).text }) + '\\n');

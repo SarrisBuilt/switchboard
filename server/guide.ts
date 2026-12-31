@@ -8,6 +8,7 @@ import path from 'node:path';
 export type GuidePaths = {
   claudeMd: { path: string; status: 'active' | 'staged' | 'missing'; stagedPath?: string }; // staged: written by brain/install.mjs, not in use yet
   geminiRules: { path: string; status: 'active' | 'missing' };
+  codexRules?: { path: string; status: 'active' | 'missing' }; // absent when the caller did not say where it is
   constitution: { path: string; status: 'active' | 'bundled' | 'missing' }; // active: imported by CLAUDE.md
   modelPolicy: { path: string | null; status: 'active' | 'custom_resolver' | 'bundled' | 'missing'; resolver?: string; fallback?: string }; // fallback: what workers run on without a resolver
   dataDir: { path: string };
@@ -41,14 +42,15 @@ function modelPolicy(resolver: string, bundledResolver: string, bundledPolicy: s
   return { path: null, status: 'custom_resolver', resolver };
 }
 
-/** Never throws: what is not there, or cannot be read, says so in its status. `claudeMd`: the standing rules the Gemini sheet is made from (gemini-rules.ts defaultRulesSources), not SB_CLAUDE_DIR's. */
-export function resolveGuidePaths(opts: { repoRoot: string; claudeMd: string; geminiRules: string; policyResolver: string; dataDir: string; workerModel: string; workerEffort: string }): GuidePaths {
+/** Never throws: what is not there, or cannot be read, says so in its status. `claudeMd`: the standing rules the Gemini and Codex sheets are made from (gemini-rules.ts defaultRulesSources), not SB_CLAUDE_DIR's. */
+export function resolveGuidePaths(opts: { repoRoot: string; claudeMd: string; geminiRules: string; codexRules?: string; policyResolver: string; dataDir: string; workerModel: string; workerEffort: string }): GuidePaths {
   const own = opts.claudeMd, staged = path.join(path.dirname(own), 'CLAUDE.switchboard-brain.md');
   const fleet = path.join(opts.repoRoot, 'brain', 'fleet'), docs = path.join(opts.repoRoot, 'docs', 'getting-started.md');
   const imported = importedConstitution(own), constitution = imported ?? path.join(fleet, 'constitution.md');
   return {
     claudeMd: fs.existsSync(own) ? { path: own, status: 'active' } : fs.existsSync(staged) ? { path: own, status: 'staged', stagedPath: staged } : { path: own, status: 'missing' },
     geminiRules: { path: opts.geminiRules, status: fs.existsSync(opts.geminiRules) ? 'active' : 'missing' },
+    ...(opts.codexRules ? { codexRules: { path: opts.codexRules, status: fs.existsSync(opts.codexRules) ? 'active' as const : 'missing' as const } } : {}),
     constitution: { path: constitution, status: !fs.existsSync(constitution) ? 'missing' : imported ? 'active' : 'bundled' },
     modelPolicy: modelPolicy(opts.policyResolver, path.join(fleet, 'lib', 'resolve-policy.mjs'), path.join(fleet, 'model-policy.json'), `${opts.workerModel} (${opts.workerEffort})`),
     dataDir: { path: opts.dataDir },

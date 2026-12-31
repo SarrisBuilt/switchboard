@@ -1,18 +1,20 @@
-// The rules Gemini's chats start with: what their sources would give now, how the sheet on disk differs from that, and what a
+// The rules Gemini's and Codex's chats start with, each boss's on its own sheet: what their sources would give now, how the sheet on disk differs from that, and what a
 // saved setup adds after it. Never on a locked phone: it closes, and what it had loaded goes with it.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { loadRulesPreview, refreshHealthRules, toast, type RulesPreview } from './store';
+import { loadRulesPreview, refreshHealthRules, toast, type RulesPreview, type SheetBoss } from './store';
 import { Modal, useShutOnLock } from './ui';
 import { diffLines } from './diff';
-import { nameOf } from './called';
+import { DEFAULT_NAMES, nameOf, type Boss } from './called';
 import { baseName, setupNote, withSetup } from './rules-view';
 
-type SetupExtra = { name: string; boss: 'claude' | 'gemini'; text: string };
+type SetupExtra = { name: string; boss: Boss; text: string };
 const BTN = 'shrink-0 rounded-md border border-line px-2 py-1 text-xs hover:bg-sunk disabled:opacity-40';
 const TEXT = 'max-h-[55vh] overflow-auto rounded-lg border border-line bg-bg p-3 font-mono text-[11px] leading-relaxed break-words whitespace-pre-wrap';
 const chars = (n: number) => `${n.toLocaleString()} characters`;
 
-export function RulesModal({ onClose, extra = null }: { onClose: () => void; extra?: SetupExtra | null }) {
+/** `initialBoss`: whose sheet it opens on; else the setup's own boss, or Gemini. */
+export function RulesModal({ onClose, extra = null, initialBoss }: { onClose: () => void; extra?: SetupExtra | null; initialBoss?: SheetBoss }) {
+  const [boss, setBoss] = useState<SheetBoss>(initialBoss ?? (extra?.boss === 'codex' ? 'codex' : 'gemini'));
   const shut = useShutOnLock(onClose);
   const [preview, setPreview] = useState<RulesPreview | null>(null);
   const [error, setError] = useState('');
@@ -22,17 +24,18 @@ export function RulesModal({ onClose, extra = null }: { onClose: () => void; ext
   const load = async () => {
     const n = ++asked.current; // a later reading outdates this one
     try {
-      const p = await loadRulesPreview();
+      const p = await loadRulesPreview(boss);
       if (n === asked.current && p) { setPreview(p); setError(''); }
     } catch (e) { if (n === asked.current) setError((e as Error).message); }
   };
-  useEffect(() => { void load(); }, []);
+  useEffect(() => { void load(); }, [boss]);
+  const show = (b: SheetBoss) => { if (b === boss) return; asked.current++; setPreview(null); setError(''); setPicked(null); setBoss(b); };
   useEffect(() => { if (shut) { asked.current++; setPreview(null); } }, [shut]);
   if (shut) return null;
 
   const refresh = async () => {
     setBusy(true);
-    await refreshHealthRules(); // says itself how it went
+    await refreshHealthRules(boss); // says itself how it went
     await load();
     setBusy(false);
   };
@@ -41,15 +44,19 @@ export function RulesModal({ onClose, extra = null }: { onClose: () => void; ext
     <button role="tab" aria-selected={tab === id} onClick={() => setPicked(id)} className={`rounded-md px-2 py-1 text-xs ${tab === id ? 'bg-sunk font-bold' : 'text-mute hover:text-ink'}`}>{label}</button>
   );
   return (
-    <Modal title={extra ? `Rules for ${extra.name}` : 'Gemini rules'} onClose={onClose} wide>
-      <div className="mb-3 flex items-center gap-2">
+    <Modal title={extra ? `Rules for ${extra.name}` : `${DEFAULT_NAMES[boss]} rules`} onClose={onClose} wide>
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        {/* A setup belongs to one boss, and so does what it is shown behind. Claude's reads no sheet, so either will do. */}
+        {(!extra || extra.boss === 'claude') && <div role="radiogroup" aria-label="Whose rules" className="flex gap-0.5 rounded-lg border border-line bg-bg p-0.5 text-xs">
+          {(['gemini', 'codex'] as const).map((b) => <button key={b} data-boss={b} role="radio" aria-checked={boss === b} disabled={busy} onClick={() => show(b)} className="pick rounded-md px-2 py-px max-md:py-1.5">{DEFAULT_NAMES[b]}</button>)}
+        </div>}
         <div role="tablist" className="flex gap-1">{Tab('diff', 'Drift diff')}{Tab('full', 'Full rules')}</div>
         <button onClick={() => void refresh()} disabled={busy || !preview} className={`${BTN} ml-auto`} title="Write the sheet again from its sources">{busy ? 'Refreshing' : 'Refresh rules'}</button>
       </div>
       {error && <p role="alert" className="mb-3 rounded-lg bg-danger-soft px-3 py-2 text-xs text-danger-ink">{error}</p>}
       {preview && preview.status !== 'current' && <p className="mb-3 rounded-lg bg-warn-soft px-3 py-2 text-xs break-words text-warn-ink">{preview.detail}</p>}
       {!preview ? !error && <p className="text-xs text-mute">Loading</p>
-        : tab === 'diff' ? <Drift preview={preview} /> : <Full preview={preview} extra={extra} />}
+        : tab === 'diff' ? <Drift preview={preview} /> : <Full preview={preview} extra={extra} boss={boss} />}
     </Modal>
   );
 }
@@ -86,7 +93,7 @@ function Drift({ preview }: { preview: RulesPreview }) {
 }
 
 /** The whole sheet as its sources give it now, with a setup's extra instruction behind it. */
-function Full({ preview, extra }: { preview: RulesPreview; extra: SetupExtra | null }) {
+function Full({ preview, extra, boss }: { preview: RulesPreview; extra: SetupExtra | null; boss: SheetBoss }) {
   const { assembledText, sources } = preview;
   if (assembledText === null) return <p className="text-xs text-mute">The rules could not be put together, so there is no text to show.</p>;
   const prompt = extra?.text.trim() ?? '', whole = withSetup(assembledText, prompt);
@@ -103,7 +110,7 @@ function Full({ preview, extra }: { preview: RulesPreview; extra: SetupExtra | n
         </div>
         <button onClick={copy} className={BTN}>Copy all</button>
       </div>
-      {extra?.boss === 'claude' && <p className="mb-2 text-xs text-mute">This is {nameOf('gemini')}'s sheet. A {nameOf('claude')} chat reads CLAUDE.md by itself, and gets the setup's instruction after it.</p>}
+      {extra?.boss === 'claude' && <p className="mb-2 text-xs text-mute">This is {nameOf(boss)}'s sheet. A {nameOf('claude')} chat reads CLAUDE.md by itself, and gets the setup's instruction after it.</p>}
       <pre className={TEXT}>{assembledText}</pre>
       {extra && (prompt ? (
         <section className="mt-3">

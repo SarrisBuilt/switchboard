@@ -7,7 +7,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.ts';
-import { prefs, groups, meta, mutate, filingDb, voiceGroup, voiceGroupIds, voiceGroupIdsFor, type FilingRow, type Prefs } from './db.ts';
+import { prefs, groups, meta, mutate, filingDb, otherBosses, voiceGroup, voiceGroupIds, voiceGroupIdsFor, type FilingRow, type Prefs } from './db.ts';
+import type { Boss } from './provider-state.ts';
 import { ask, policyModel } from './router.ts';
 import { isHumanUser, promptTitle, type Item } from './transcript.ts';
 import type { Catalog, SessionView } from './catalog.ts';
@@ -66,27 +67,27 @@ export function parseDecision(stdout: string, allowed: string[]): Decision | nul
 }
 
 type Provider = 'claude' | 'codex' | 'gemini';
-/** Whose chatting group a chat belongs to: Gemini's for a Gemini chat, Claude's for the rest. */
-export const bossOf = (provider?: Provider): 'claude' | 'gemini' => (provider === 'gemini' ? 'gemini' : 'claude');
+/** Whose chatting group a chat belongs to: its boss's. Where only the provider is known, one on Codex is a Claude chat that Codex stands in for. */
+export const bossOf = (provider?: Provider, boss?: Boss): Boss => boss ?? (provider === 'gemini' ? 'gemini' : 'claude');
 
 /**
  * The groups a chat can be filed in: every group but the ones the robots fill. Given who runs the chat,
- * every group of the other boss's chatting group is left out too (by id, so a renamed or restored one still is). Never makes a group.
+ * every chatting group of another boss is left out too (by id, so a renamed or restored one still is). Never makes a group.
  */
-export function fileable(provider?: Provider): { id: string; name: string }[] {
+export function fileable(provider?: Provider, boss?: Boss): { id: string; name: string }[] {
   const skip = new Set(config.filingSkipGroups.map((s) => s.toLowerCase()));
-  const other = provider ? voiceGroupIdsFor(bossOf(provider) === 'gemini' ? 'claude' : 'gemini') : new Set<string>();
+  const other = new Set(provider || boss ? otherBosses(bossOf(provider, boss)).flatMap((b) => [...voiceGroupIdsFor(b)]) : []);
   return groups.all().filter((g) => !skip.has(g.name.toLowerCase()) && !other.has(g.id)).map((g) => ({ id: g.id, name: g.name }));
 }
 
 /** Makes sure the chatting group for this chat's boss exists, so a quick chat always has its place to go. */
-export const ensureVoiceGroupForFiling = (provider?: Provider) => voiceGroup(bossOf(provider));
+export const ensureVoiceGroupForFiling = (provider?: Provider, boss?: Boss) => voiceGroup(bossOf(provider, boss));
 
 type Seen = Pick<SessionView, 'archived' | 'automation' | 'hasTranscript' | 'nPrompts' | 'lastAsstAt' | 'status' | 'firstAt' | 'groupId' | 'branchOf'> & { workerOf?: string | null };
 /**
  * Whether a chat should be read now: one of the owner's own, started since the rollout, its first
  * reply in (and the first turn over, or running a while), never placed by the owner by hand, sitting
- * in no group or a voice group (Claude's or Gemini's), and not yet settled (a reading that failed or could not tell is
+ * in no group or a voice group (any boss's), and not yet settled (a reading that failed or could not tell is
  * tried again, a bounded number of times).
  */
 export function due(v: Seen, p: Pick<Prefs, 'group_by'> | undefined, row: FilingRow | undefined, o: { from: number; voiceId?: string | null; voiceIds?: Iterable<string> | null; now: number }): boolean {
@@ -109,7 +110,7 @@ export function due(v: Seen, p: Pick<Prefs, 'group_by'> | undefined, row: Filing
 export async function decide(prompt: string, allowed: string[]): Promise<(Decision & { model: string }) | null> {
   try {
     const j = await policyModel(config.filingCmd);
-    const out = await ask(j.model, j.effort, fs.readFileSync(RUBRIC, 'utf8'), prompt, 60_000);
+    const out = await ask(j.model, j.effort, fs.readFileSync(RUBRIC, 'utf8'), prompt, 60_000, j.provider);
     const d = out ? parseDecision(out, allowed) : null;
     return d && { ...d, model: `${j.model}${j.effort ? ` ${j.effort}` : ''}` };
   } catch (e) {
@@ -119,7 +120,7 @@ export async function decide(prompt: string, allowed: string[]): Promise<(Decisi
 }
 
 /** Each fileable group with the titles of its latest chats (the chat being filed left out). */
-export function optionsFor(catalog: Catalog, except: string, provider?: Provider): Option[] {
+export function optionsFor(catalog: Catalog, except: string, provider?: Provider, boss?: Boss): Option[] {
   const by = new Map<string, SessionView[]>();
   for (const id of catalog.ids()) {
     if (id === except) continue;
@@ -127,14 +128,14 @@ export function optionsFor(catalog: Catalog, except: string, provider?: Provider
     if (!v?.groupId || v.automation) continue;
     (by.get(v.groupId) ?? by.set(v.groupId, []).get(v.groupId)!).push(v);
   }
-  return fileable(provider).map((g) => ({
+  return fileable(provider, boss).map((g) => ({
     name: g.name,
     examples: (by.get(g.id) ?? []).sort((a, b) => b.lastAt - a.lastAt).slice(0, EXAMPLES).map((v) => v.title),
   }));
 }
 
 // Titles Claude gives a chat that say nothing about it: a better one is welcome there only.
-const BOSSES = [...new Set(['claude', 'gemini', config.claudeName, config.geminiName])].map((n) => n.replace(/\./g, '\\.')).join('|');
+const BOSSES = [...new Set(['claude', 'gemini', 'codex', config.claudeName, config.geminiName, config.codexName])].map((n) => n.replace(/\./g, '\\.')).join('|');
 const VAGUE = new RegExp(`^(?:new session|untitled|voice (?:session|chat)(?: with (?:${BOSSES}))?|chat(?:ting)? with (?:${BOSSES})|brainstorm(?:ing)?(?: session)?|quick question|hello|hi|test(?:ing)?)$`, 'i');
 export const vague = (t: string) => !t || VAGUE.test(t.trim());
 
@@ -148,8 +149,8 @@ async function fileOne(catalog: Catalog, id: string, decideFn: typeof decide = d
   if (!conv) return 'skipped';
   const title = v.claudeTitle || (v.firstPrompt ? promptTitle(spoken(v.firstPrompt)) : '');
   // Its own chatting group is always offered, even if it was deleted; a new one shows on every open page.
-  if (ensureVoiceGroupForFiling(v.provider).made) catalog.emit('groups');
-  const options = optionsFor(catalog, id, v.provider);
+  if (ensureVoiceGroupForFiling(v.provider, v.boss).made) catalog.emit('groups');
+  const options = optionsFor(catalog, id, v.provider, v.boss);
   const got = await decideFn(promptFor(chatOf(conv.list, title, v.context), options), options.map((o) => o.name));
   const row = filingDb.get(id);
   const now = Date.now();
@@ -164,7 +165,7 @@ async function fileOne(catalog: Catalog, id: string, decideFn: typeof decide = d
     record('unclear');
     return 'unclear';
   }
-  const r = place(id, before, got, title, v.provider);
+  const r = place(id, before, got, title, v.provider, v.boss);
   if (r.outcome === 'skipped') return 'skipped';
   record(r.outcome, r.outcome === 'failed' ? {} : { group_name: r.group, title: r.name, undo: r.undo ?? null });
   catalog.touch(id);
@@ -176,14 +177,14 @@ async function fileOne(catalog: Catalog, id: string, decideFn: typeof decide = d
  * (`before`: its prefs when the reading started). Runs without a pause from check to write, so
  * their own move or rename cannot slip in between. "none" leaves a voice chat in the voice group
  * and an ungrouped one where it is; a better title replaces only a vague one they never set. Given who
- * runs the chat, the other boss's chatting group is refused here too.
+ * runs the chat, another boss's chatting group is refused here too.
  */
-export function place(id: string, before: Prefs | undefined, got: Decision, title: string, provider?: Provider):
+export function place(id: string, before: Prefs | undefined, got: Decision, title: string, provider?: Provider, boss?: Boss):
   { outcome: 'filed' | 'kept' | 'failed' | 'skipped'; group: string | null; name: string | null; undo?: string } {
   // A chat started in a terminal may have no prefs row yet: it reads as all defaults.
   const p = prefs.get(id) ?? { group_id: null, name: null, group_by: null, archived: 0 };
   if (p.group_by === 'owner' || p.archived || p.group_id !== (before?.group_id ?? null) || p.name !== (before?.name ?? null)) return { outcome: 'skipped', group: null, name: null };
-  const target = got.group === 'none' || got.group === 'unclear' ? null : fileable(provider).find((g) => g.name === got.group) ?? null;
+  const target = got.group === 'none' || got.group === 'unclear' ? null : fileable(provider, boss).find((g) => g.name === got.group) ?? null;
   if (!target && got.group !== 'none') return { outcome: 'failed', group: null, name: null }; // the group went while it was read
   const name = !p.name && got.title && vague(title) ? got.title : null;
   const patch: Partial<Prefs> = {};

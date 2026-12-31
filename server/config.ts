@@ -3,7 +3,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
-import { bossName, voiceList } from './names.ts';
+import { bossName, bossSetting, voiceList } from './names.ts';
 import { loadDotenv } from './dotenv.ts';
 import { defaultRunDir, defaultTerminal } from './platform.ts';
 
@@ -21,16 +21,22 @@ const publicOrigin = (env.SB_PUBLIC_ORIGIN || '').replace(/\/$/, '');
 const pub = publicOrigin ? new URL(publicOrigin) : null;
 
 // What each boss is called on screen, by voice and in the chatting groups. The badges show their initials.
-const claudeName = bossName(env.SB_CLAUDE_NAME, 'Claude'), geminiName = bossName(env.SB_GEMINI_NAME, 'Gemini');
-if (claudeName.toLowerCase() === geminiName.toLowerCase()) throw new Error('SB_CLAUDE_NAME and SB_GEMINI_NAME must differ');
+const claudeName = bossName(env.SB_CLAUDE_NAME, 'Claude'), geminiName = bossName(env.SB_GEMINI_NAME, 'Gemini'), codexName = bossName(env.SB_CODEX_NAME, 'Codex');
+if (new Set([claudeName, geminiName, codexName].map((n) => n.toLowerCase())).size < 3) throw new Error('SB_CLAUDE_NAME, SB_GEMINI_NAME and SB_CODEX_NAME must differ');
 
 export const config = {
   claudeName,
   geminiName,
+  codexName,
+  // Who runs new chats until the switch on the page is first used: claude, gemini or codex.
+  defaultBoss: bossSetting('SB_DEFAULT_BOSS', env.SB_DEFAULT_BOSS, 'claude' as const),
+  // Which tool runs the small judges (router.ts, progress.ts, filing.ts). Empty = the one their model belongs to, or whichever is installed.
+  judgeProvider: bossSetting('SB_JUDGE_PROVIDER', env.SB_JUDGE_PROVIDER, '' as const),
   // Other spellings speech to text gives those names, separated by commas or spaces ("clod cloud*"). One ending in *
   // is an ordinary word too, so it counts only with a pause after it. Empty = a short built-in list for the default names.
   claudeHeard: env.SB_CLAUDE_HEARD || '',
   geminiHeard: env.SB_GEMINI_HEARD || '',
+  codexHeard: env.SB_CODEX_HEARD || '',
   port: Number(env.SB_PORT || 3040),
   bind: '127.0.0.1',
   home,
@@ -39,6 +45,8 @@ export const config = {
   claudeBin: env.SB_CLAUDE_BIN || path.join(home, '.local/bin/claude'),
   codexBin: env.SB_CODEX_BIN || path.join(home, '.local/bin/codex'),
   codexModel: env.SB_CODEX_MODEL || '',
+  // The rule sheet a chat Codex runs is given (gemini-rules.ts writes it, from codex/ and ~/.claude/CLAUDE.md).
+  codexRules: env.SB_CODEX_RULES || path.join(home, '.config/switchboard/codex-rules.md'),
   // Gemini as boss (the master switch, http.ts 'boss'): Google's own tool, the model that drives a chat, the rule
   // sheet it is given in place of ~/.claude/CLAUDE.md (gemini-rules.ts writes it), and the bridge it reaches Claude through.
   geminiBin: env.SB_GEMINI_BIN || path.join(home, '.local/bin/agy'),
@@ -82,11 +90,12 @@ export const config = {
   // Groups the robots fill: never offered to the filer. Names separated by '|'.
   filingSkipGroups: (env.SB_FILING_SKIP ?? '').split('|').map((s) => s.trim()).filter(Boolean),
   // Voice (see voice.ts): a file holding ELEVENLABS_API_KEY=... Set it empty to turn voice off.
-  // Voice also needs a voice to read with: SB_CLAUDE_VOICE_ID, SB_GEMINI_VOICE_ID (each boss's own; either stands in for
-  // the other), or SB_VOICES, a JSON list [{id, name, note, model, tag, settings}] of voices to offer. No id is built in.
+  // Voice also needs a voice to read with: SB_CLAUDE_VOICE_ID, SB_GEMINI_VOICE_ID, SB_CODEX_VOICE_ID (each boss's own; any stands in
+  // for the others), or SB_VOICES, a JSON list [{id, name, note, model, tag, settings}] of voices to offer. No id is built in.
   voiceKeyFile: env.SB_VOICE_KEY_FILE ?? path.join(home, '.config/switchboard/elevenlabs.env'),
   claudeVoice: (env.SB_CLAUDE_VOICE_ID || '').trim(),
   geminiVoice: (env.SB_GEMINI_VOICE_ID || '').trim(),
+  codexVoice: (env.SB_CODEX_VOICE_ID || '').trim(),
   voices: voiceList(env.SB_VOICES),
   dataDir: env.SB_DATA || path.join(home, '.local/share/switchboard'),
   runDir: env.SB_RUN || defaultRunDir(uid),
@@ -123,9 +132,9 @@ export const config = {
   owner: env.SB_OWNER || '',
   // The tool server a Gemini-run chat's boss tools come from (crew.ts).
   bossMcp: path.resolve(import.meta.dirname, '..', 'scripts', 'boss-mcp.mjs'),
-  // The council (scripts/council-mcp.mjs): three seats answer one brief, under either boss.
+  // The council (scripts/council-mcp.mjs): three seats answer one brief, whoever the boss is.
   councilMcp: path.resolve(import.meta.dirname, '..', 'scripts', 'council-mcp.mjs'),
-  // Google Workspace and Asana for a Gemini-run chat (crew.ts workspaceServers): each script signs in from its own files
+  // Google Workspace and Asana for a chat Gemini or Codex runs (crew.ts workspaceServers): each script signs in from its own files
   // on disk. An empty string turns one off.
   googleMcp: env.SB_GOOGLE_MCP ?? path.resolve(import.meta.dirname, '..', 'scripts', 'google-mcp.mjs'),
   asanaMcp: env.SB_ASANA_MCP ?? path.resolve(import.meta.dirname, '..', 'scripts', 'asana-mcp.mjs'),

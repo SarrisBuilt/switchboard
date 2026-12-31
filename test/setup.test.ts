@@ -12,7 +12,7 @@ const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'sb-setup-')))
 after(() => fs.rmSync(dir, { recursive: true, force: true }));
 // A copy of the parts setup uses, so this checkout's own .env and build neither show nor matter.
 const root = path.join(dir, 'switchboard'), home = path.join(dir, 'home'), bin = path.join(dir, 'bin');
-for (const d of ['scripts', 'server', 'gemini', 'brain']) fs.cpSync(path.join(REPO, d), path.join(root, d), { recursive: true });
+for (const d of ['scripts', 'server', 'gemini', 'codex', 'brain']) fs.cpSync(path.join(REPO, d), path.join(root, d), { recursive: true });
 fs.copyFileSync(path.join(REPO, 'package.json'), path.join(root, 'package.json'));
 fs.mkdirSync(home); fs.mkdirSync(bin);
 // Every program setup could start leaves a trace here instead of doing anything.
@@ -104,6 +104,7 @@ test('a name is only ever a name: --undo as the answer writes the rules and take
   assert.ok(out.indexOf('\nDone\n') < out.indexOf(sheet) && sheet.startsWith('Where your files'), out);
   for (const [label, says] of [['Standing rules', `${claude}/CLAUDE.md (written, not active)`], ['', `Written to ${claude}/CLAUDE.switchboard-brain.md`],
     ['Gemini rule sheet', `${own}/.config/switchboard/gemini-rules.md (`], ['', 'After changing your rules: node scripts/gemini-rules.mjs'],
+    ['Codex rule sheet', `${own}/.config/switchboard/codex-rules.md (`], ['', 'After changing your rules: node scripts/codex-rules.mjs'],
     ['Knowledge triggers', `${copy}/brain/fleet/constitution.md (bundled, not imported by your CLAUDE.md yet)`], ['Model policy', `${copy}/brain/fleet/model-policy.json (bundled, not linked)`], ['', 'Workers run on opus (high)'],
     ['Switchboard data', `${own}/.local/share/switchboard`], ['Full guide', `${copy}/docs/getting-started.md`]]) assert.ok(sheet.includes(`  ${label.padEnd(20)}${says}`), `${label}: ${says}\n${sheet}`);
   assert.match(sheet, /outside this clone, .*absolute path in Section 8/);
@@ -124,6 +125,7 @@ test('without Codex, both say who reviews instead; with it, neither does', () =>
   };
   for (const name of ['without', 'with']) for (const d of ['home', 'bin']) fs.mkdirSync(path.join(at, name, d), { recursive: true });
   const codex = path.join(at, 'with', 'bin', 'codex');
+  for (const name of ['without', 'with']) fs.writeFileSync(path.join(at, name, 'bin', 'claude'), '#!/bin/sh\n', { mode: 0o755 }); // Claude is there both times
   fs.writeFileSync(codex, `#!/bin/sh\necho codex "$@" >> '${ran}'\n`, { mode: 0o755 });
   assert.match(run('without', '--check'), /^ +codex +not installed/m);
   assert.ok(run('with', '--check').includes(codex));
@@ -131,6 +133,41 @@ test('without Codex, both say who reviews instead; with it, neither does', () =>
     assert.match(run('without', mode), says, mode);
     assert.doesNotMatch(run('with', mode), says, mode);
   }
+  assert.equal(fs.existsSync(ran), false, 'no program was started');
+});
+
+test('with one provider only, setup says how that one works alone and points new chats at it', () => {
+  const at = path.join(dir, 'one-provider'), copy = path.join(at, 'switchboard'), script = path.join(copy, 'scripts', 'setup.mjs');
+  for (const d of ['scripts', 'server']) fs.cpSync(path.join(REPO, d), path.join(copy, d), { recursive: true });
+  fs.writeFileSync(script, fs.readFileSync(script, 'utf8').replace(", '/opt/homebrew/bin', '/usr/local/bin']", ']')); // as above: only what this test puts there
+  const run = (tools: string[], mode: string, env: Record<string, string> = {}) => {
+    const name = tools.join('-') || 'none', home = path.join(at, name, 'home'), bin = path.join(at, name, 'bin');
+    for (const d of [home, bin]) fs.mkdirSync(d, { recursive: true });
+    for (const t of tools) fs.writeFileSync(path.join(bin, t), `#!/bin/sh\necho ${t} "$@" >> '${ran}'\n`, { mode: 0o755 });
+    const r = spawnSync(process.execPath, [script, mode], { encoding: 'utf8', input: '', env: { HOME: home, PATH: bin, SB_LAUNCHER: 'detached', ...env } });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  };
+  for (const [tools, boss, note] of [
+    [['claude'], null, /^Without Codex, code reviews and fact checks fall back to a fresh, read-only Claude Opus pass\.$/m],
+    [['agy'], 'gemini', /^Only Gemini is here: .*fresh, isolated, read-only Gemini Neon pass \(node scripts\/fresh-review\.mjs --provider gemini\)\.$/m],
+    [['codex'], 'codex', /^Only Codex is here: .*fresh, isolated, read-only Codex Astra pass \(node scripts\/fresh-review\.mjs --provider codex\)\.$/m],
+    [['agy', 'codex'], null, /^Without Claude Code, no Claude chat or worker can run\. Gemini and Codex write code themselves/m],
+    [['claude', 'agy'], null, /^Without Codex, .*Claude Opus pass/m],
+    [['claude', 'codex'], null, null], [['claude', 'agy', 'codex'], null, null],
+    [[], null, /^No AI tool is installed yet\. Any one of the three is enough to run Switchboard standalone/m],
+  ] as [string[], string | null, RegExp | null][]) {
+    const what = tools.join('+') || 'none', check = run(tools, '--check'), dry = run(tools, '--dry-run');
+    for (const out of [check, dry]) { if (note) assert.match(out, note, what); else assert.doesNotMatch(out, /^(Only|Without|No AI)/m, what); }
+    assert.equal(/\.env: add .*SB_DEFAULT_BOSS/.test(dry), !!boss, `${what}: the switch is set only where there is one boss and it is not Claude`);
+    assert.match(check, boss ? new RegExp(`New chats go to +claude, .*\\(setup would set SB_DEFAULT_BOSS=${boss}\\)`) : /New chats go to +claude, until the switch on the page is used$/m, what);
+    assert.match(check, /Codex rules +not written yet/); assert.match(dry, /Codex rules \(when Codex is on\): run: node scripts\/codex-rules\.mjs/);
+  }
+  // One already chosen is kept, from the environment or from .env.
+  assert.doesNotMatch(run(['codex'], '--dry-run', { SB_DEFAULT_BOSS: 'claude' }), /add .*SB_DEFAULT_BOSS/);
+  fs.writeFileSync(path.join(copy, '.env'), 'SB_DEFAULT_BOSS=gemini\n');
+  assert.doesNotMatch(run(['codex'], '--dry-run'), /add .*SB_DEFAULT_BOSS/);
+  assert.match(run(['codex'], '--check'), /New chats go to +gemini, until/);
   assert.equal(fs.existsSync(ran), false, 'no program was started');
 });
 

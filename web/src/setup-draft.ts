@@ -1,5 +1,6 @@
 // Whether the setup form (Setups.tsx) holds something not saved yet. Pure, so test/ can pin it.
-export type SetupDraft = { id?: string; name?: string; boss: 'claude' | 'gemini'; model?: string | null; effort?: string | null; mode?: string | null; prompt?: string; notes?: string };
+import type { Boss } from './called.ts';
+export type SetupDraft = { id?: string; name?: string; boss: Boss; model?: string | null; effort?: string | null; mode?: string | null; prompt?: string; notes?: string };
 
 /** A draft with its gaps filled the way the form shows them, so "not set" and "the default" compare as the same. */
 export function normalizeSetupDraft(d: SetupDraft) {

@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { config } from './config.ts';
+import { BOSSES, type Boss } from './provider-state.ts';
 import { ORIGIN_KINDS, type MessageOrigin, type OriginKind } from './transcript.ts';
 
 fs.mkdirSync(config.dataDir, { recursive: true, mode: 0o700 });
@@ -212,16 +213,18 @@ export const groups = {
 
 export const VOICE_GROUP = `Chatting with ${config.claudeName}`;
 export const VOICE_GROUP_GEMINI = `Chatting with ${config.geminiName}`;
-export type VoiceBoss = 'claude' | 'gemini';
+export const VOICE_GROUP_CODEX = `Chatting with ${config.codexName}`;
+export type VoiceBoss = Boss;
 
 /**
- * Where a boss's voice group is remembered, the name it is made with (config.ts claudeName, geminiName),
+ * Where a boss's voice group is remembered, the name it is made with (config.ts claudeName, geminiName, codexName),
  * and where every group id ever bound to that boss is kept, so one deleted and brought back by undo is still its own.
  */
 export const voiceSpec = (boss: VoiceBoss) => boss === 'gemini'
   ? { key: 'voiceGroupGemini', name: VOICE_GROUP_GEMINI, historyKey: 'voiceGroupGeminiHistory' }
+  : boss === 'codex' ? { key: 'voiceGroupCodex', name: VOICE_GROUP_CODEX, historyKey: 'voiceGroupCodexHistory' }
   : { key: 'voiceGroup', name: VOICE_GROUP, historyKey: 'voiceGroupHistory' };
-const otherBoss = (b: VoiceBoss): VoiceBoss => (b === 'gemini' ? 'claude' : 'gemini');
+export const otherBosses = (b: VoiceBoss): VoiceBoss[] => BOSSES.filter((x) => x !== b);
 
 const history = (boss: VoiceBoss): string[] => {
   try {
@@ -231,8 +234,8 @@ const history = (boss: VoiceBoss): string[] => {
 };
 
 /**
- * Every group id a boss holds: its current binding and every one it held before. The two bosses never share
- * one: an id both claim stays Claude's, and Gemini yields it.
+ * Every group id a boss holds: its current binding and every one it held before. No two bosses share
+ * one: an id more than one claims goes to the first of Claude, Gemini and Codex, and the others yield it.
  */
 function claimedBy(boss: VoiceBoss): Set<string> {
   const raw = (b: VoiceBoss) => {
@@ -240,14 +243,16 @@ function claimedBy(boss: VoiceBoss): Set<string> {
     return new Set([...(kept ? [kept] : []), ...history(b)]);
   };
   const own = raw(boss);
-  if (boss === 'gemini') for (const id of raw('claude')) own.delete(id);
+  for (const first of BOSSES.slice(0, BOSSES.indexOf(boss))) for (const id of raw(first)) own.delete(id);
   return own;
 }
+/** What the other bosses hold, together. */
+const claimedByOthers = (boss: VoiceBoss) => new Set(otherBosses(boss).flatMap((b) => [...claimedBy(b)]));
 
-/** A boss's live voice group: never one the other boss holds, now or before. */
+/** A boss's live voice group: never one another boss holds, now or before. */
 const findVoice = (boss: VoiceBoss) => {
   const { key, name } = voiceSpec(boss);
-  const blocked = claimedBy(otherBoss(boss));
+  const blocked = claimedByOthers(boss);
   const kept = meta.get(key);
   const all = groups.all();
   return (kept && !blocked.has(kept) ? all.find((g) => g.id === kept) : null) || all.find((g) => g.name === name && !blocked.has(g.id)) || null;
@@ -260,22 +265,22 @@ export function voiceGroupId(boss: VoiceBoss = 'claude'): string | null {
 
 /**
  * Every live group that is a boss's chatting group: any it holds now or held before (one brought back by
- * undo, renamed or not), and any carrying its group's name that the other boss does not hold. Claude's and
- * Gemini's sets never overlap.
+ * undo, renamed or not), and any carrying its group's name that no other boss holds. The
+ * bosses' sets never overlap.
  */
 export function voiceGroupIdsFor(boss: VoiceBoss): Set<string> {
   const { name } = voiceSpec(boss);
   const own = claimedBy(boss);
-  const theirs = claimedBy(otherBoss(boss));
-  const theirCurrent = findVoice(otherBoss(boss))?.id ?? null;
+  const theirs = claimedByOthers(boss);
+  for (const b of otherBosses(boss)) { const id = findVoice(b)?.id; if (id) theirs.add(id); }
   return new Set(groups.all()
-    .filter((g) => own.has(g.id) || (g.name === name && !theirs.has(g.id) && g.id !== theirCurrent))
+    .filter((g) => own.has(g.id) || (g.name === name && !theirs.has(g.id)))
     .map((g) => g.id));
 }
 
-/** The ids of every live chatting group, Claude's and Gemini's. */
+/** The ids of every live chatting group, whoever's. */
 export function voiceGroupIds(): Set<string> {
-  return new Set([...voiceGroupIdsFor('claude'), ...voiceGroupIdsFor('gemini')]);
+  return new Set(BOSSES.flatMap((b) => [...voiceGroupIdsFor(b)]));
 }
 
 /**
@@ -285,7 +290,7 @@ export function voiceGroupIds(): Set<string> {
 export function voiceGroup(boss: VoiceBoss = 'claude'): { id: string; made: boolean } {
   const { key, name, historyKey } = voiceSpec(boss);
   const prev = meta.get(key);
-  const keep = prev && !claimedBy(otherBoss(boss)).has(prev) ? [prev] : [];
+  const keep = prev && !claimedByOthers(boss).has(prev) ? [prev] : [];
   const found = findVoice(boss);
   const id = found ? found.id : crypto.randomBytes(6).toString('base64url');
   if (!found) groups.insert(id, name);

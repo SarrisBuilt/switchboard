@@ -3,6 +3,7 @@
 import { EventEmitter } from 'node:events';
 import type { SessionView } from './catalog.ts';
 import type { EffectRow } from './db.ts';
+import { isCodexFallback } from './provider-state.ts';
 import { FAILURES_BEFORE_ERROR, effectSession } from './effects.ts';
 
 export type HealthState = 'ready' | 'warn' | 'error';
@@ -127,16 +128,18 @@ export class CrashTracker {
 const earliest = (times: number[], now: number): number | null => times.reduce<number | null>((min, t) => (t > now && (min === null || t < min) ? t : min), null);
 
 const SUBSYSTEM_LABEL: Record<string, string> = {
-  'outbox:worker_result': 'Worker notices', 'outbox:heartbeat': 'Heartbeats', outbox: 'Delivery outbox', progress: 'Progress judge', filing: 'Auto-filer', search: 'Search index', rules: 'Gemini rules',
+  'outbox:worker_result': 'Worker notices', 'outbox:heartbeat': 'Heartbeats', outbox: 'Delivery outbox', progress: 'Progress judge', filing: 'Auto-filer', search: 'Search index', rules: 'Gemini rules', codex_rules: 'Codex rules',
   'outbox:worker_retry': 'Worker retry queue', worker_retries: 'Worker retries',
 };
 const STUCK_LABEL: Record<DeliveryIssue['kind'], string> = { worker_result: 'Worker update stuck', worker_retry: 'Worker retry stuck', heartbeat: 'Heartbeat stuck' };
 export const subsystemLabel = (name: string): string => SUBSYSTEM_LABEL[name] ?? name;
 
-export type HealthSession = Pick<SessionView, 'id' | 'archived' | 'automation' | 'status' | 'error' | 'provider' | 'retryAt' | 'workerOf'> & { lastAt?: number; retrying?: unknown; settling?: boolean };
+export type HealthSession = Pick<SessionView, 'id' | 'archived' | 'automation' | 'status' | 'error' | 'provider' | 'boss' | 'retryAt' | 'workerOf'> & { lastAt?: number; retrying?: unknown; settling?: boolean };
 
 const retryAhead = (s: Pick<SessionView, 'retryAt'>, now: number) => s.retryAt != null && s.retryAt > now;
-const onFallback = (s: HealthSession, now: number) => s.provider === 'codex' && (s.status !== 'closed' || retryAhead(s, now));
+/** Does Codex answer here because a Claude limit is used up? A chat Codex runs as its boss is where it should be. */
+const standIn = (s: Pick<SessionView, 'provider' | 'boss'>) => isCodexFallback({ provider: s.provider ?? 'claude', boss: s.boss });
+const onFallback = (s: HealthSession, now: number) => standIn(s) && (s.status !== 'closed' || retryAhead(s, now));
 
 export function buildHealthSnapshot(input: {
   entries: Record<string, HealthItem>; effects: EffectRow[]; sessions: HealthSession[]; heartbeats: [string, { until: number }][];
@@ -206,11 +209,11 @@ export const healthSignature = (snap: HealthSnapshot): string => JSON.stringify(
 
 /** When a snapshot stops being true by the clock alone: a heartbeat ends, Claude is tried again, or a crash is old enough to drop. */
 export function nextHealthExpiry(input: {
-  sessions: Pick<SessionView, 'archived' | 'automation' | 'provider' | 'retryAt'>[]; heartbeats: [string, { until: number }][]; crashExpiry: number | null; now: number;
+  sessions: Pick<SessionView, 'archived' | 'automation' | 'provider' | 'boss' | 'retryAt'>[]; heartbeats: [string, { until: number }][]; crashExpiry: number | null; now: number;
 }): number | null {
   return earliest([
     ...input.heartbeats.map(([, hb]) => hb.until),
-    ...input.sessions.filter((s) => !s.archived && !s.automation && s.provider === 'codex').map((s) => s.retryAt ?? 0),
+    ...input.sessions.filter((s) => !s.archived && !s.automation && standIn(s)).map((s) => s.retryAt ?? 0),
     input.crashExpiry ?? 0,
   ], input.now);
 }

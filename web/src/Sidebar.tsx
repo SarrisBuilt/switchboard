@@ -1,13 +1,13 @@
 // Session list, in three views. All: "Needs you" queue, what was left unfinished, the recent ones, groups, ungrouped,
 // archived. Active: what is going on now. Recent: every session by time. Search flattens everything.
-// "Show: All, Gemini, Claude" (by the names the owner gave them) is a layer over all of them (boss-filter.ts): it decides what is shown, never what the bulk actions touch.
+// "All, Gemini, Claude, Codex" above it (by the names the owner gave them) is a layer over all of them (boss-filter.ts): it decides what is shown, never what the bulk actions touch.
 import { Fragment, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
 import {
   useStore, select, openSession, setQuery, toggleCollapsed, toggleArchived, toggleOlder, rename, moveToGroup, setPinned, setArchived, setDone, setSidebarTab, setBossFilter,
   createGroup, renameGroup, deleteGroup, reorderGroups, setNewDraft, setBoss, takeOverAll, askNotifications, archiveIdle, idleFor, type Session, type Group, type Found, type SidebarTab,
 } from './store';
 import { Icon, Emblem, GroupTag, BossTag, CrewTag, bossOf, isVoiceGroup, StateWord, StatusDot, WHERE, ago, clock, isTouch, useNow, ConfirmModal, PromptModal } from './ui';
-import { fullNameOf, nameOf } from './called';
+import { fullNameOf, nameOf, type Boss } from './called';
 import { rowWord, recent, activeSections, timeBucket, unfinished, leftOf, leftWord, needsYouSummary, type TimeBucket } from './status';
 import { Menu, type MenuItem } from './Menu';
 import { DevicesPanel } from './Devices';
@@ -26,7 +26,12 @@ const LEFT_SHOWN = 6; // the Left unfinished tray shows this many until opened u
 const RECENT_STEP = 15; // the All view's Recent section opens with this many and grows by as many
 const TIMELINE_STEP = 25; // the same for the Recent view
 const TABS: [SidebarTab, string][] = [['all', 'All'], ['active', 'Active'], ['recent', 'Recent']];
-const SHOW: BossFilter[] = ['all', 'gemini', 'claude'];
+const SHOW: BossFilter[] = ['all', 'gemini', 'claude', 'codex'];
+const RUNS: Record<Boss, () => string> = {
+  gemini: () => ` ${nameOf('claude')} only writes code; Astra reviews it.`,
+  claude: () => ' Codex reviews and advises, and takes over while a Claude limit is used up.',
+  codex: () => ` ${nameOf('claude')} advises and reviews where it is installed. Not on a locked phone.`,
+};
 const BUCKETS: Record<TimeBucket, string> = { today: 'Today', yesterday: 'Yesterday', week: 'Last 7 days', older: 'Earlier' };
 const MORE = 'px-4 py-1 text-xs text-faint hover:text-ink';
 const live = (s: Session) => s.where !== 'closed';
@@ -377,11 +382,11 @@ export function Sidebar({ searchRef }: { searchRef: React.RefObject<HTMLInputEle
         {!locked && (
           <div className="flex items-center justify-between gap-2 px-3 pt-0.5 pb-2 text-[11px] text-faint">
             <span id="boss-switch">New chats go to</span>
-            <div role="radiogroup" aria-labelledby="boss-switch" className="grid grid-cols-2 gap-0.5 rounded-lg border border-line bg-bg p-0.5">
-              {(['gemini', 'claude'] as const).map((b) => (
+            <div role="radiogroup" aria-labelledby="boss-switch" className="grid grid-cols-3 gap-0.5 rounded-lg border border-line bg-bg p-0.5">
+              {(['gemini', 'claude', 'codex'] as const).map((b) => (
                 <button key={b} data-boss={b} role="radio" aria-checked={boss === b} onClick={() => boss !== b && setBoss(b)}
-                  title={`${fullNameOf(b)} runs every new chat.${b === 'gemini' ? ` ${nameOf('claude')} only writes code; Astra reviews it.` : ''}`}
-                  className="pick rounded-md px-3 py-px max-md:py-1.5">
+                  title={`${fullNameOf(b)} runs every new chat.${RUNS[b]()}`}
+                  className="pick min-w-0 truncate rounded-md px-2 py-px max-md:py-1.5">
                   {nameOf(b)}
                 </button>
               ))}
@@ -425,10 +430,9 @@ function Tabs({ tab, count }: { tab: SidebarTab; count: number }) {
 /** Whose chats the list shows, over whichever view or search is up. The counts are of chats not archived. */
 function BossPills({ only, counts }: { only: BossFilter; counts: Record<BossFilter, number> }) {
   return (
-    <div role="group" aria-label="Show chats with" className="flex items-center gap-1 px-3 pt-0.5 pb-1.5 text-xs text-faint">
-      <span className="mr-auto pl-1" aria-hidden="true">Show</span>
+    <div role="group" aria-label="Show chats with" className="flex flex-wrap items-center gap-1 px-3 pt-0.5 pb-1.5 text-xs text-faint">
       {SHOW.map((k) => (
-        <button key={k} data-boss={k === 'all' ? 'neutral' : k} aria-pressed={only === k} onClick={() => setBossFilter(k)} className="pick flex items-center gap-1.5 rounded-full px-2.5 py-0.5 max-md:py-1.5">
+        <button key={k} data-boss={k === 'all' ? 'neutral' : k} aria-pressed={only === k} onClick={() => setBossFilter(k)} className="pick flex items-center gap-1 rounded-full px-2 py-0.5 max-md:py-1.5">
           {k !== 'all' && <span aria-hidden="true" className="size-1.5 rounded-full bg-accent opacity-80" />}
           {k === 'all' ? 'All' : nameOf(k)} <span className="text-[11px] tabular-nums opacity-85">{counts[k]}</span>
         </button>
@@ -472,7 +476,7 @@ function GroupBlock({ dropTo, canDrop, className = '', children }: { dropTo: str
   );
 }
 
-const WHO: Record<string, string> = { user: 'You', text: 'Claude', tool: 'Tool', heartbeat: 'Heartbeat', worker_result: 'Worker', worker_assignment: 'Brief' };
+const WHO: Record<string, string> = { user: 'You', tool: 'Tool', heartbeat: 'Heartbeat', worker_result: 'Worker', worker_assignment: 'Brief' };
 
 /** One session the searched words were said in: its best few matches, each opening the session at that message. */
 function FoundIn({ h, s, q }: { h: Found; s: Session; q: string }) {
@@ -488,7 +492,7 @@ function FoundIn({ h, s, q }: { h: Found; s: Session; q: string }) {
       {h.hits.map((x) => (
         <button key={x.key} onClick={() => openSession(s.id, { key: x.key, words })} className="block w-full rounded-md py-0.5 pr-2 pl-5 text-left text-xs text-mute hover:bg-sunk/60 hover:text-ink">
           <span className="line-clamp-2 break-words">
-            <span className="text-faint">{WHO[x.k] ?? ''} · {ago(x.at)}: </span>
+            <span className="text-faint">{(x.k === 'text' ? nameOf(bossOf(s)) : WHO[x.k]) ?? ''} · {ago(x.at)}: </span>
             {x.snip.split(/[\x01\x02]/).map((t, i) => (i % 2 ? <mark key={i}>{t}</mark> : t))}
           </span>
         </button>

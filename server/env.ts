@@ -25,6 +25,9 @@ export function parseMarkedEnv(out: string): Record<string, string> | null {
   try { return JSON.parse(json); } catch { return null; }
 }
 
+/** An environment without what belongs to one session or to API billing. */
+export const sessionEnv = (vars: NodeJS.ProcessEnv): Record<string, string> => Object.fromEntries(Object.entries(vars).filter((e): e is [string, string] => e[1] !== undefined && !DROP.test(e[0])));
+
 export function loginEnv(): Promise<Record<string, string>> {
   if (cache && Date.now() - cache.at < 10 * 60_000) return Promise.resolve(cache.env);
   return new Promise((resolve) => {
@@ -33,8 +36,7 @@ export function loginEnv(): Promise<Record<string, string>> {
     const print = `process.stdout.write("${mark}" + JSON.stringify(process.env) + "${mark}")`;
     const child = execFile(loginShell(), ['-lic', `${shq(process.execPath)} -e ${shq(print)}`],
       { timeout: 15_000, killSignal: 'SIGKILL', maxBuffer: 8 << 20, encoding: 'utf8' }, (_err, stdout) => { // SIGKILL: an interactive shell ignores SIGTERM
-        const env: Record<string, string> = {};
-        for (const [k, v] of Object.entries({ ...process.env, ...parseMarkedEnv(stdout || '') })) if (v !== undefined && !DROP.test(k)) env[k] = v;
+        const env = sessionEnv({ ...process.env, ...parseMarkedEnv(stdout || '') });
         env.TERM ??= 'xterm-256color'; // what terminal tabs carry
         cache = { at: Date.now(), env };
         resolve(env);

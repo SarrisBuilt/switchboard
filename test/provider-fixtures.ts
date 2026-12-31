@@ -77,7 +77,8 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
  const reply=result=>out({id:e.id,result});
  if(e.method==='initialize') reply({});
  else if(e.method==='account/read') reply({account:{type:process.env.AUTH || 'chatgpt'}});
- else if(e.method==='thread/start'||e.method==='thread/resume') reply({thread:{id:'thread-fixture'},model:'codex-fixture'});
+ else if(e.method==='thread/resume' && process.env.LOST) out({id:e.id,error:{message:process.env.LOST}});
+ else if(e.method==='thread/start'||e.method==='thread/resume') reply({thread:{id:'thread-fixture'},model:e.params.model||'codex-fixture'});
  else if(e.method==='turn/start') {
    const id='turn-'+(++turn); reply({turn:{id}});
    if(process.env.CRASH){process.exit(7);return;}
@@ -106,4 +107,12 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
    reply({stopReason:said==='MAX'?'max_tokens':'end_turn'});
  } else reply({});
 });
+`;
+
+/**
+ * How a stand-in for Claude as a judge starts (server/isolated-runner.ts): signed in with a subscription, and `answer(text, failed)`
+ * prints the events of a run that had no tools. What it is asked, and what it says, follow in the script itself.
+ */
+export const judgeHead = `if (process.argv[2] === 'auth') { console.log(JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' })); process.exit(0); }
+const answer = (result, is_error = false) => { for (const e of [{ type: 'system', subtype: 'init', tools: [], mcp_servers: [] }, { type: 'result', subtype: 'success', is_error, result }]) console.log(JSON.stringify(e)); };
 `;

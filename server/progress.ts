@@ -114,7 +114,7 @@ export function parseVerdict(stdout: string): Verdict | null {
 export async function judgeChat(prompt: string): Promise<(Verdict & { model: string }) | null> {
   try {
     const j = await policyModel(config.progressCmd);
-    const out = await ask(j.model, j.effort, fs.readFileSync(RUBRIC, 'utf8'), prompt, 90_000);
+    const out = await ask(j.model, j.effort, fs.readFileSync(RUBRIC, 'utf8'), prompt, 90_000, j.provider);
     const v = out ? parseVerdict(out) : null;
     return v && { ...v, model: `${j.model}${j.effort ? ` ${j.effort}` : ''}` };
   } catch (e) {

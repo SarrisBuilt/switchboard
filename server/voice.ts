@@ -7,7 +7,7 @@ import { parts, setNames, type Boss } from '../web/src/called.ts';
 import { config } from './config.ts';
 import type { Offered } from './names.ts';
 
-setNames(config.claudeName, config.geminiName, { claude: config.claudeHeard, gemini: config.geminiHeard });
+setNames(config.claudeName, config.geminiName, { claude: config.claudeHeard, gemini: config.geminiHeard, codex: config.codexHeard }, config.codexName);
 
 const API = 'https://api.elevenlabs.io/v1';
 // Measured 2026-12-03: scribe_v1 wrote a test clip word for word in 0.8 s;
@@ -16,9 +16,9 @@ const STT_MODEL = 'scribe_v1';
 const TTS_MODEL = 'eleven_v4_turbo';
 
 /** The voices offered. The page keeps its pick; the server only accepts these. None is built in: they come from the settings
- * (config.ts claudeVoice, geminiVoice, voices). `model`, `tag` (a spoken-style direction, not read out) and `settings` override how one is made. */
+ * (config.ts claudeVoice, geminiVoice, codexVoice, voices). `model`, `tag` (a spoken-style direction, not read out) and `settings` override how one is made. */
 export const VOICES: readonly Offered[] = (() => {
-  const own = [[config.claudeVoice, config.claudeName], [config.geminiVoice, config.geminiName]]
+  const own = [[config.claudeVoice, config.claudeName], [config.geminiVoice, config.geminiName], [config.codexVoice, config.codexName]]
     .filter(([id]) => id).map(([id, name]) => config.voices.find((v) => v.id === id) ?? { id, name, note: 'set for this boss' });
   return [...own, ...config.voices].filter((v, i, all) => all.findIndex((x) => x.id === v.id) === i);
 })();
@@ -26,6 +26,10 @@ export const VOICES: readonly Offered[] = (() => {
 export const DEFAULT_VOICE = VOICES[0]?.id ?? '';
 /** What a reply in a Gemini-run chat is read in, whatever voice the page has picked. '' = the usual one. */
 export const GEMINI_VOICE = config.geminiVoice;
+/** The same for a chat Codex runs. */
+export const CODEX_VOICE = config.codexVoice;
+/** The voice a boss's replies are always read in; '' for one that has none of its own, and for Claude, whose chats take the page's pick. */
+export const ownVoice = (b: Boss | null): string => (b === 'gemini' ? GEMINI_VOICE : b === 'codex' ? CODEX_VOICE : '');
 export const voiceOf = (v: unknown) => VOICES.find((x) => x.id === v)?.id ?? DEFAULT_VOICE;
 
 /**
@@ -39,7 +43,7 @@ export function spokenPlan(text: string, open: Boss | null, master: Boss): { bos
   return parts(text).map((p) => {
     const here = !!open && (!p.boss || p.boss === open);
     const who: Boss = p.boss ?? open ?? master;
-    return { boss: p.boss, who, text: p.text, here, ...(who === 'gemini' && GEMINI_VOICE ? { voice: GEMINI_VOICE } : {}) };
+    return { boss: p.boss, who, text: p.text, here, ...(ownVoice(who) ? { voice: ownVoice(who) } : {}) };
   });
 }
 

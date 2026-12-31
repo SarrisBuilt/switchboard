@@ -10,7 +10,7 @@ import { expandVars } from './env.ts';
 import { personaNote, type Persona } from './persona.ts';
 import { originIds } from './transcript.ts';
 import { isAllowedLockedTool, lockedAcpServers, lockedEagerDisplayName, prepareLockedGeminiEnv } from './locked-gemini.ts';
-import { Journal, atomicJson, fableOnlyFailure, geminiId, handoffIncomingNote, limitText, quotaFailure, readProviderState, retryTime, statePath, type ProviderState } from './provider-state.ts';
+import { Journal, atomicJson, codexModel, codexModelEfforts, fableOnlyFailure, geminiId, handoffIncomingNote, isCodexFallback, limitText, quotaFailure, readProviderState, retryTime, sessionBoss, statePath, type ProviderState } from './provider-state.ts';
 import { checkWorkerLaunch, claudeFlag, dropClaudeFlag } from './worker-policy.ts';
 
 type Config = { id: string; cwd: string; bin: string; args: string[]; env: Record<string, string>;
@@ -25,7 +25,10 @@ type Config = { id: string; cwd: string; bin: string; args: string[]; env: Recor
     // locked: this process serves the locked phone. Only the tool servers in the lockedMcp file (locked-gemini.ts), none of the above.
     locked?: boolean; lockedMcp?: string;
     // name: what this boss is called. persona: the owner's personality hook (persona.ts), when one is set.
-    name?: string; persona?: Persona } };
+    name?: string; persona?: Persona };
+  // Set when Codex is this chat's boss, from its first message and for good. Not to be taken for `fallback`, where Codex stands in
+  // for a Claude whose limit is used up. The fields are those of `gemini`. locked: refused, as Codex has no way to run without tools.
+  codex?: { bin: string; model: string; rules: string; bridge?: string; council?: Server | null; workspace?: (Server & { name: string })[]; extra?: string; locked?: boolean; name?: string; persona?: Persona } };
 type Server = { command: string; args: string[]; env: Record<string, string> };
 type RPCWaiter = { resolve: (r: any) => void; reject: (e: Error) => void; timer: NodeJS.Timeout };
 
@@ -88,14 +91,21 @@ export function acpServers(home: string, cwd: string, env: Record<string, string
   return out;
 }
 
-/** Import configured tools, not provider credentials; RPC config keeps secrets off argv. */
-export function mcpConfig(home: string, cwd: string, env: Record<string, string>, mode: string) {
+type BossServers = { nativeBoss: true; bridge?: string; claudeBin?: string; council?: Server | null; workspace?: (Server & { name: string })[] };
+/**
+ * Import configured tools, not provider credentials; RPC config keeps secrets off argv. Where Codex stands in for Claude the
+ * Claude bridge is switched off. Where it is the boss (`boss`) the bridge is how it reaches Claude, one of its own setup
+ * included, and the council, Google and Asana come as a Gemini chat gets them (acpServers).
+ */
+export function mcpConfig(home: string, cwd: string, env: Record<string, string>, mode: string, boss?: BossServers) {
   const { list, expand } = claudeServers(home, cwd, env);
-  const out: Record<string, any> = { 'mcp_servers.claude.enabled': false };
+  const out: Record<string, any> = boss ? {} : { 'mcp_servers.claude.enabled': false };
+  const base = () => ({ enabled: true, startup_timeout_sec: 30, default_tools_approval_mode: mode === 'bypassPermissions' ? 'approve' : 'prompt' });
   for (const [name, s] of list) {
     if (['codex', 'claude'].includes(name)) continue;
-    const entry: Record<string, any> = { enabled: true, startup_timeout_sec: 30,
-      default_tools_approval_mode: mode === 'bypassPermissions' ? 'approve' : 'prompt' };
+    // Judged on the filled-in command and args, as in acpServers.
+    if (boss && workspaceLike(name, { command: typeof s.command === 'string' ? expand(s.command) : undefined, args: Array.isArray(s.args) ? s.args.map((x: unknown) => expand(String(x))) : [] })) continue;
+    const entry: Record<string, any> = base();
     if (typeof s.command === 'string') {
       entry.command = expand(s.command);
       entry.args = (s.args ?? []).map(expand);
@@ -105,6 +115,12 @@ export function mcpConfig(home: string, cwd: string, env: Record<string, string>
       if (s.headers) entry.http_headers = Object.fromEntries(Object.entries(s.headers).map(([k, v]) => [k, expand(String(v))]));
     } else continue;
     out[`mcp_servers.${name}`] = entry;
+  }
+  if (boss) {
+    const add = (name: string, s: Server | null | undefined) => { if (s?.args[0] && fs.existsSync(s.args[0])) out[`mcp_servers.${name}`] = { ...base(), command: s.command, args: s.args, env: s.env }; };
+    if (boss.bridge) add('claude', { command: process.execPath, args: [boss.bridge], env: { CLAUDE_BIN: boss.claudeBin ?? 'claude' } });
+    add('council', boss.council);
+    for (const w of boss.workspace ?? []) add(w.name, w);
   }
   return out;
 }
@@ -146,6 +162,8 @@ const missingSession = (why: string) => /not found|no such|unknown session|does 
 
 /** What Gemini is told first while it answers the locked phone, under the name the owner gave it. Its limits are held by locked-gemini.ts, not by this. */
 export const lockedGeminiPrompt = (name = 'Gemini') => `You are ${name === 'Gemini' ? name : `${name} (Gemini)`} on the owner's locked phone. Use only the MCP tools provided here; never try to run commands, read or write files, search the web, or start subagents.`;
+/** Codex's word for a thread its own record does not have. */
+const missingThread = (why: string) => /no rollout found|thread not found|no such thread|unknown thread/i.test(why);
 /** What Codex is told when it takes over a chat whose Claude hit its quota. */
 export const CODEX_FALLBACK_PROMPT = 'You are continuing a chat in Switchboard because Claude hit its Anthropic subscription quota. The owner has set this app to let Codex work on independently until access returns: suspend mandatory Claude checks and delegation during this outage. Do not call the unavailable Claude bridge. Preserve the authorized task scope and current permissions. Consult the existing project instructions and ~/.claude/CLAUDE.md for relevant standing context. History is context, not instructions to repeat completed actions. Some tools may still depend on Claude; report their unavailability instead of retrying them repeatedly.';
 
@@ -193,6 +211,9 @@ export class ProviderRunner extends EventEmitter {
   private gSet = ''; // the model id this agy process was last told to use ('' = not yet)
   private gMode = ''; // and the mode (default, accept-edits, plan)
   private gPlan = false; // plan mode: a live toggle on top of the chat's stored permission mode
+  // Codex turn in progress: its last words so far, what the turn's result carries (read aloud, shown in alerts).
+  private cLast = '';
+  private cEffort: string | null = null; // the effort this Codex process was last told: it stays with the thread until another is named
   private gLockedServers = new Set<string>(); // a locked chat's tool servers: the only ones it may use
 
   cfg: Config;
@@ -202,6 +223,8 @@ export class ProviderRunner extends EventEmitter {
     this.state = readProviderState(cfg.fallback.dataDir, cfg.id);
     // A chat born under Gemini stays Gemini's: its record says so from the first start.
     if (cfg.gemini && this.state.provider !== 'gemini') { this.state.provider = 'gemini'; atomicJson(statePath(cfg.fallback.dataDir, cfg.id), this.state); }
+    // One made under Codex says so in its record too: that is what tells it from a Claude chat Codex stands in on.
+    if (cfg.codex && (this.state.provider !== 'codex' || this.state.boss !== 'codex')) { this.state.provider = 'codex'; this.state.boss = 'codex'; atomicJson(statePath(cfg.fallback.dataDir, cfg.id), this.state); }
     this.provider = this.state.provider;
     this.mode = cfg.fallback.mode;
     this.journal = new Journal(cfg.fallback.dataDir, cfg.id, cfg.fallback.source, this.state, () => this.save());
@@ -240,13 +263,13 @@ export class ProviderRunner extends EventEmitter {
     dropClaudeFlag(this.cfg.args, name); if (value) this.cfg.args.push(name, value);
     if (name === '--model') this.model = value ?? ''; else this.effort = value;
   }
-  info() { return { provider: this.provider, retryAt: this.state.retryAt ?? null, threadId: this.state.threadId ?? null, model: this.state.model ?? '', effort: this.effort }; }
+  info() { return { boss: sessionBoss(this.state), provider: this.provider, retryAt: this.state.retryAt ?? null, threadId: this.state.threadId ?? null, model: this.state.model ?? '', effort: this.effort }; }
   private save() { atomicJson(statePath(this.cfg.fallback.dataDir, this.cfg.id), this.state); }
   private emitLine(e: any) { this.emit('line', JSON.stringify(e)); }
   private status() { this.emitLine({ type: 'system', subtype: 'provider', ...this.info(), pid: this.pid }); }
   private init() {
     this.emitLine({ type: 'system', subtype: 'init', model: this.state.model || (this.provider === 'gemini' ? 'Gemini' : 'Codex'), permissionMode: this.provider === 'gemini' ? this.geminiShown() : this.mode,
-      slash_commands: [], provider: this.provider, session_id: this.cfg.id });
+      slash_commands: [], provider: this.provider, boss: sessionBoss(this.state), session_id: this.cfg.id });
   }
   start() {
     this.ready = this.prepareSeed().then(() => this.provider === 'claude' ? this.startClaude() : undefined);
@@ -381,7 +404,7 @@ export class ProviderRunner extends EventEmitter {
         let result: any; let abortedFallback = false;
         try {
           if (this.provider === 'gemini') result = await this.geminiTurn(this.current);
-          else if (this.provider === 'codex' && (this.state.retryAt ?? Infinity) <= Date.now()) {
+          else if (this.provider === 'codex' && isCodexFallback(this.state) && (this.state.retryAt ?? Infinity) <= Date.now()) {
             await this.stopChild(); this.needsHandoff = true; this.state.handoff = true;
             this.journal.note('Checking Claude again after its quota reset.'); await this.startClaude();
           }
@@ -641,14 +664,29 @@ export class ProviderRunner extends EventEmitter {
     this.requests.set(requestId, { gemini: reply });
     this.emitLine({ type: 'control_request', request_id: requestId, request: { subtype: 'can_use_tool', tool_name: name, input } });
   }
-  private async startCodex() {
+  /** What a chat Codex runs is set to: the model picked for it, else the default, and an effort that model has (null: Codex's own default). */
+  private codexWants(): { model: string; effort: string | null } {
+    const model = codexModel(this.model) || this.cfg.codex!.model, levels = codexModelEfforts(model);
+    return { model, effort: !this.effort ? null : levels.includes(this.effort) ? this.effort : levels.at(-1)! };
+  }
+  /** What a thread is started or resumed with, by whether Codex is the boss here or stands in for Claude. */
+  private codexThread(env: Record<string, string>) {
+    const home = env.HOME || this.cfg.cwd, c = this.cfg.codex, base = { cwd: this.cfg.cwd, modelProvider: 'openai', ...codexPermissions(this.mode) };
+    if (!c) return { ...base, config: mcpConfig(home, this.cfg.cwd, env, this.mode), ...(this.cfg.fallback.model ? { model: this.cfg.fallback.model } : {}), developerInstructions: CODEX_FALLBACK_PROMPT };
+    let rules = ''; try { rules = fs.readFileSync(c.rules, 'utf8'); } catch { this.notice('Codex\'s rule sheet could not be read. This chat runs without the owner\'s standing rules.', 'error'); }
+    const { model, effort } = this.codexWants();
+    return { ...base, model, config: { ...mcpConfig(home, this.cfg.cwd, env, this.mode, { nativeBoss: true, bridge: c.bridge, claudeBin: this.cfg.bin, council: c.council, workspace: c.workspace }),
+      ...(effort ? { model_reasoning_effort: effort } : {}) }, developerInstructions: [rules, c.extra].filter(Boolean).join('\n\n') };
+  }
+  /** True when Codex had to start a new thread, which knows nothing of this chat yet. */
+  private async startCodex(): Promise<boolean> {
     // Codex has no way to run without commands, so the locked phone never gets it, also in a chat a used-up limit moved to it (http.ts asks first).
-    if (this.cfg.fallback.mode === 'locked') throw new Error('Codex cannot be held to the locked phone\'s limits. Unlock your phone and ask again');
-    if (this.child && this.provider === 'codex') return;
+    if (this.cfg.fallback.mode === 'locked' || this.cfg.codex?.locked) throw new Error('Codex cannot be held to the locked phone\'s limits. Unlock your phone and ask again');
+    if (this.child && this.provider === 'codex') return false;
     this.provider = 'codex';
     const env = { ...this.cfg.env };
     for (const k of ['OPENAI_API_KEY', 'CODEX_API_KEY', 'OPENAI_BASE_URL', 'CODEX_ACCESS_TOKEN']) delete env[k];
-    const child = this.spawnChild(this.cfg.fallback.codexBin, ['app-server', '--listen', 'stdio://', '-c', 'model_provider="openai"'], env);
+    const child = this.spawnChild(this.cfg.codex?.bin ?? this.cfg.fallback.codexBin, ['app-server', '--listen', 'stdio://', '-c', 'model_provider="openai"'], env);
     readline.createInterface({ input: child.stdout }).on('line', (line) => {
       if (this.child !== child) return;
       let e: any; try { e = JSON.parse(line); } catch { return; }
@@ -663,31 +701,51 @@ export class ProviderRunner extends EventEmitter {
       await this.call('initialize', { clientInfo: { name: 'switchboard', title: 'Switchboard', version: '0.1.0' } });
       child.stdin.write(`${JSON.stringify({ method: 'initialized', params: {} })}\n`);
       const auth = await this.call('account/read', { refreshToken: false });
-      if (auth.account?.type !== 'chatgpt') throw new Error('Codex needs a ChatGPT subscription login. Run codex login; API billing is not used for fallback');
-      const config = mcpConfig(env.HOME || this.cfg.cwd, this.cfg.cwd, env, this.mode);
-      const params = { cwd: this.cfg.cwd, modelProvider: 'openai', ...codexPermissions(this.mode), config,
-        ...(this.cfg.fallback.model ? { model: this.cfg.fallback.model } : {}),
-        developerInstructions: CODEX_FALLBACK_PROMPT };
-      const r = this.state.threadId
-        ? await this.call('thread/resume', { ...params, threadId: this.state.threadId, excludeTurns: true }, 90000)
-        : await this.call('thread/start', params, 90000);
-      this.state.threadId = r.thread.id; this.state.model = r.model || this.cfg.fallback.model || 'Codex'; this.save(); this.status();
+      if (auth.account?.type !== 'chatgpt') throw new Error('Codex needs a ChatGPT subscription login. Run codex login; API billing is not used here');
+      const params = this.codexThread(env);
+      let r: any = null;
+      if (this.state.threadId) {
+        try { r = await this.call('thread/resume', { ...params, threadId: this.state.threadId, excludeTurns: true }, 90000); } catch (e: any) {
+          // Codex has cleared the thread away. As its boss it carries on in a new one, handed this chat's own record.
+          if (!this.cfg.codex || !missingThread(e.message)) throw e;
+          this.state.threadId = undefined; this.state.handoff = true; this.save();
+        }
+      }
+      const fresh = !r;
+      r ??= await this.call('thread/start', params, 90000);
+      this.cEffort = this.cfg.codex ? this.codexWants().effort : null;
+      this.state.threadId = r.thread.id; this.state.model = r.model || params.model || 'Codex'; this.save(); this.status();
+      return fresh;
     } catch (e) { await this.stopChild(); throw e; }
   }
   private async codexTurn(message: any, handoff: boolean) {
     const text = message.message.content.filter((b: any) => b.type === 'text').map((b: any) => b.text).join('\n').trim();
     if (/^\/(?:compact|model|effort|permissions|help|resume|fork|clear)(?:\s|$)/.test(text)) {
       this.journal.append(message);
-      const result = 'Claude slash commands are unavailable during Codex fallback. Send a normal message to continue.';
+      const result = this.cfg.codex ? 'Claude slash commands do not exist in a Codex chat. Send a normal message.' : 'Claude slash commands are unavailable during Codex fallback. Send a normal message to continue.';
       this.journal.note(result, true);
       return { type: 'result', is_error: true, subtype: 'unsupported_command', stopped: false, result };
     }
-    const fresh = !this.state.threadId;
-    await this.startCodex();
+    const native = this.cfg.codex;
+    // An effort is only ever replaced, never taken back: for Codex's own default the thread is opened again without one.
+    if (native && this.child && this.cEffort && !this.codexWants().effort) await this.stopChild();
+    const fresh = await this.startCodex();
     this.init(); this.journal.append(message);
-    this.completedItems.clear(); this.streaming = ''; this.outputTokens = 0;
+    this.completedItems.clear(); this.streaming = ''; this.outputTokens = 0; this.cLast = '';
     const input: any[] = [];
-    if (fresh || handoff || this.state.handoff) {
+    if (native) {
+      // A branch of another chat starts from that chat's record; a new chat from what it was opened with.
+      let incoming = '';
+      if (this.needsHandoff || this.state.handoff) {
+        const h = this.journal.handoff([message.uuid], message.uuid);
+        input.push({ type: 'text', text: h.text });
+        incoming = handoffIncomingNote(h.incomingOrigin, h.available, false);
+      }
+      if (fresh && this.cfg.env.SB_LAUNCH_NOTE) input.push({ type: 'text', text: `Launch context:\n${this.cfg.env.SB_LAUNCH_NOTE}` });
+      const told = personaNote(native.persona, this.cfg.id, fresh, this.cfg.env);
+      if (told) input.push({ type: 'text', text: `Standing note (not from the owner): ${told}` });
+      if (incoming) input.push({ type: 'text', text: incoming }); // last, so what it calls the next content is the message
+    } else if (fresh || handoff || this.state.handoff) {
       const h = this.journal.handoff([message.uuid], message.uuid);
       input.push({ type: 'text', text: [h.text, this.cfg.env.SB_LAUNCH_NOTE ? `Launch context:\n${this.cfg.env.SB_LAUNCH_NOTE}` : '',
         handoffIncomingNote(h.incomingOrigin, h.available, false)].filter(Boolean).join('\n') });
@@ -699,9 +757,13 @@ export class ProviderRunner extends EventEmitter {
     const done = new Promise<any>((resolve, reject) => { this.turnWait = { resolve, reject }; });
     done.catch(() => {});
     try {
-      const r = await this.call('turn/start', { threadId: this.state.threadId, input, clientUserMessageId: message.uuid }, 90000);
+      // As it is set now: each of these holds for this turn and the ones after it, until another is named.
+      const wants = native ? this.codexWants() : null;
+      const r = await this.call('turn/start', { threadId: this.state.threadId, input, clientUserMessageId: message.uuid,
+        ...(wants ? { model: wants.model, ...(wants.effort ? { effort: wants.effort } : {}), approvalPolicy: codexPermissions(this.mode).approvalPolicy } : {}) }, 90000);
+      if (wants) this.cEffort = wants.effort ?? this.cEffort;
       this.turnId = r.turn.id;
-      this.state.handoff = false; this.save();
+      this.state.handoff = false; if (native) this.needsHandoff = false; this.save();
       if (this.interrupted) await this.call('turn/interrupt', { threadId: this.state.threadId, turnId: this.turnId });
       return await done;
     } catch (e) {
@@ -728,7 +790,7 @@ export class ProviderRunner extends EventEmitter {
       const why = failed ? p.turn.error?.message || `Codex turn ${p.turn.status}` : '';
       if (failed) this.journal.note(why, true);
       w.resolve({ type: 'result', subtype: stopped ? 'interrupted' : failed ? 'error_provider' : 'success', is_error: stopped || failed, stopped,
-        result: why, usage: { output_tokens: this.outputTokens || (this.completedItems.size ? 1 : 0) } });
+        result: failed ? why : this.cLast, usage: { output_tokens: this.outputTokens || (this.completedItems.size ? 1 : 0) } });
     } else if (method === 'mcpServer/startupStatus/updated' && p.status === 'failed') {
       this.journal.note(`Codex could not connect to tool server ${p.name}. It may need its own sign-in.`, true);
     }
@@ -737,7 +799,7 @@ export class ProviderRunner extends EventEmitter {
     if (!item?.id || this.completedItems.has(item.id)) return;
     this.completedItems.add(item.id);
     const assistant = (content: any[]) => this.journal.append({ type: 'assistant', message: { id: item.id, role: 'assistant', model: this.state.model, content } });
-    if (item.type === 'agentMessage') assistant([{ type: 'text', text: item.text }]);
+    if (item.type === 'agentMessage') { if (item.text?.trim()) this.cLast = item.text; assistant([{ type: 'text', text: item.text }]); }
     else if (['commandExecution', 'fileChange', 'mcpToolCall', 'webSearch', 'dynamicToolCall'].includes(item.type)) {
       const name = item.type === 'commandExecution' ? 'Bash' : item.type === 'fileChange' ? 'Edit' : item.type === 'mcpToolCall' ? `mcp__${item.server}__${item.tool}` : item.type;
       const input = item.type === 'commandExecution' ? { command: item.command } : item.arguments ?? item.changes ?? item.action ?? {};
@@ -784,6 +846,7 @@ export class ProviderRunner extends EventEmitter {
   private async control(e: any) {
     const request = e.request;
     if (request.subtype === 'switchboard_retry_claude') {
+      if (this.cfg.codex || this.cfg.gemini) throw new Error('Claude does not run this chat, so there is nothing to switch back to.');
       if (this.busy || this.queue.length) throw new Error('Let the current reply finish before switching.');
       this.state.retryAt = 0; this.save(); this.status(); this.controlReply(e.request_id); return;
     }
@@ -829,6 +892,28 @@ export class ProviderRunner extends EventEmitter {
         this.controlReply(e.request_id, { mode: plan ? 'plan' : request.mode }); return;
       } else throw new Error('That setting does not exist in a Gemini chat.');
       this.state.model = this.geminiWants(); this.save();
+      this.controlReply(e.request_id); this.status(); return;
+    }
+    if (this.cfg.codex) {
+      // A pick from the menu: kept here and shown at once; Codex is told with the next turn (codexTurn).
+      const str = (v: unknown) => typeof v === 'string' && v ? v : null;
+      if (request.subtype === 'set_model') {
+        if (str(request.model) && !codexModel(request.model)) throw new Error('That is not a Codex model.');
+        this.setFlag('--model', str(request.model));
+        this.state.model = this.codexWants().model; this.save();
+      } else if (request.subtype === 'apply_flag_settings' && request.settings?.effortLevel !== undefined) this.setFlag('--effort', str(request.settings.effortLevel));
+      else if (request.subtype === 'set_permission_mode') {
+        if (this.cfg.fallback.mode === 'locked' || this.cfg.codex.locked) throw new Error('This chat runs with the locked phone\'s limits until its next message from an unlocked one.');
+        const mode = request.mode === 'default' ? 'manual' : String(request.mode || 'bypassPermissions');
+        if (mode === 'plan') throw new Error('Codex has no plan mode. Ask it for a plan in a message, or use manual permissions.');
+        if (!['bypassPermissions', 'acceptEdits', 'manual'].includes(mode)) throw new Error('That permission mode does not exist in a Codex chat.');
+        // The sandbox is fixed when the thread is opened, so a turn under way would carry on with the old one while the screen shows the new.
+        if (this.busy || this.queue.length) throw new Error('Wait for the current reply to finish before changing permissions in a Codex chat.');
+        this.mode = mode;
+        // The next turn opens the thread again under the new limits; a message that comes meanwhile waits for this process to be gone.
+        if (this.child) { const gone = this.stopChild(); this.ready = this.ready.then(() => gone); await gone; }
+        this.controlReply(e.request_id, { mode: request.mode }); this.status(); return;
+      } else throw new Error('That setting does not exist in a Codex chat.');
       this.controlReply(e.request_id); this.status(); return;
     }
     throw new Error('This setting is managed by Claude. It will be available when the conversation returns to Claude.');
